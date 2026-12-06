@@ -883,6 +883,18 @@ class SQLiteStorage:
 
         return " WHERE " + " AND ".join(clauses), params
 
+    @staticmethod
+    def ping(db_file):
+        """Cheap read-only check for health probes: the database opens and its
+        main table is readable. Doesn't run migrations or take a write lock
+        (unlike SQLiteStorage(), whose init does both). Raises sqlite3.Error."""
+        uri = Path(db_file).resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=5)
+        try:
+            conn.execute("SELECT 1 FROM job_posts LIMIT 1").fetchall()
+        finally:
+            conn.close()
+
     def _connect_summary(self):
         """Connection for summary queries, with the SQL functions they use."""
         conn = sqlite3.connect(self.db_file)

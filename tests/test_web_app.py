@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
 from unittest import mock
 
 import web_app
@@ -374,6 +375,51 @@ class TestResultsPage(unittest.TestCase):
                 self.assertEqual(self._post(body).status_code, status)
         self.assertEqual(self._post({}, method='DELETE').status_code, 400)
         self.assertEqual(self.client.get('/api/applications').get_json(), [])
+
+
+
+
+class TestHealthz(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db_path = os.path.join(self.tmp.name, 'jobs.db')
+        self.client = web_app.app.test_client()
+
+    def _get(self):
+        with mock.patch.object(web_app.env, 'DB_PATH', Path(self.db_path)):
+            return self.client.get('/healthz')
+
+    def test_ok_when_the_database_is_readable(self):
+        SQLiteStorage(db_file=self.db_path)
+        response = self._get()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {'status': 'ok'})
+
+    def test_503_when_the_database_is_missing(self):
+        with self.assertLogs(web_app.logger, 'ERROR'):
+            response = self._get()
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.get_json()['status'], 'error')
+        self.assertNotIn(self.tmp.name, response.get_data(as_text=True))  # No paths leaked
+        self.assertFalse(os.path.exists(self.db_path))  # Probing must not create it
+
+    def test_503_when_the_main_table_is_unreadable(self):
+        sqlite3.connect(self.db_path).close()  # An empty file: no job_posts
+        with self.assertLogs(web_app.logger, 'ERROR'):
+            self.assertEqual(self._get().status_code, 503)
+
+    def test_does_not_migrate_or_write(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute('CREATE TABLE job_posts (linkedin_job_id TEXT)')
+        conn.commit()
+        conn.close()
+        self.assertEqual(self._get().status_code, 200)
+        conn = sqlite3.connect(self.db_path)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        conn.close()
+        self.assertEqual(tables, {'job_posts'})  # No schema creation
 
 
 if __name__ == '__main__':

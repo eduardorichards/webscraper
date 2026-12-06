@@ -1,5 +1,7 @@
+import logging
 import math
 import re
+import sqlite3
 from datetime import date, datetime, timezone
 
 from flask import Flask, render_template, request, jsonify, url_for
@@ -9,6 +11,7 @@ from utils.job_keys import SOURCE_LABELS, is_valid_key, job_url_for, source_of
 from utils.sqlite_storage import SQLiteStorage
 
 app = Flask(__name__)
+logger = logging.getLogger(__name__)
 
 DAYS_OPTIONS = {"7", "14", "30", "all"}
 DAYS_LABELS = {"7": "Last 7 days", "14": "Last 14 days", "30": "Last 30 days",
@@ -173,6 +176,17 @@ def _active_filter_chips(query_args, defaults):
         if query_args[name] == "0":
             add(label, **{name: "1"})
     return chips
+
+
+@app.route("/healthz")
+def healthz():
+    """Liveness + database check for deploy.sh (no filters, no pagination)."""
+    try:
+        SQLiteStorage.ping(env.DB_PATH)
+    except sqlite3.Error:
+        logger.exception("Health check: database unavailable")
+        return jsonify({"status": "error", "error": "database unavailable"}), 503
+    return jsonify({"status": "ok"})
 
 
 @app.route("/")

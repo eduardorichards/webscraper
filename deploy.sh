@@ -13,7 +13,9 @@
 #   - Otherwise it queues the deploy: a detached worker (`deploy.sh --worker`,
 #     started by this script only) waits for the scraper to finish, takes
 #     scraper.lock so no run starts meanwhile, backs up the database
-#     (scripts/backup_db.py) and deploys. While the worker
+#     (scripts/backup_db.py), deploys, and checks /healthz and /. If anything
+#     fails after the pull, it puts the previous commit back (and its
+#     dependencies) and restarts the web app if it had been restarted. While the worker
 #     waits, deploy.pending makes run_scraper.sh and the backfill skip.
 #
 # The worker never forces: it waits as long as it takes. After
@@ -30,8 +32,11 @@ set -euo pipefail
 
 APP_DIR="${DEPLOY_APP_DIR:-/home/edu/job-scraper}"
 SERVICE="job-scraper-web"
-HEALTH_RETRIES=10
+HEALTH_RETRIES="${DEPLOY_HEALTH_RETRIES:-10}"
 HEALTH_INTERVAL="${DEPLOY_HEALTH_INTERVAL:-2}"
+# Per-request limits: / renders the whole page (~7 s today), so be generous
+HEALTH_TIMEOUT="${DEPLOY_HEALTH_TIMEOUT:-30}"            # /healthz
+HEALTH_PAGE_TIMEOUT="${DEPLOY_HEALTH_PAGE_TIMEOUT:-60}"  # /
 WAIT_POLL="${DEPLOY_WAIT_POLL:-30}"          # seconds between scraper lock checks
 WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-129600}" # 36 h: longer than a backfill (~18 h)
 SYSTEMCTL="${DEPLOY_SYSTEMCTL:-sudo -n systemctl}"  # -n: fail instead of prompting
@@ -44,6 +49,8 @@ PENDING_FILE=""
 WORKER_PID_FILE=""
 STATE_FILE=""
 DEPLOY_LOG=""
+RESTARTED=0      # the web app was restarted by this deploy
+ROLLBACK_NOTE="" # what the rollback did, for the state message
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $*"
@@ -228,46 +235,107 @@ worker_cleanup() {
     rm -f "$PENDING_FILE" "$WORKER_PID_FILE"
 }
 
-# The deploy itself. set -e does not apply here (the caller tests the result),
-# so every step checks its own status.
-deploy_release() {
-    local old_commit new_commit
-    old_commit=$(git rev-parse HEAD) || return 1
-    git pull --ff-only || return 1
-    new_commit=$(git rev-parse HEAD) || return 1
+restart_service() {
+    # SYSTEMCTL is meant to word-split ("sudo -n systemctl")
+    # shellcheck disable=SC2086
+    $SYSTEMCTL restart "$SERVICE"
+}
 
-    if ! git diff --quiet "$old_commit" "$new_commit" -- requirements.txt; then
+# Reinstall dependencies if requirements.txt differs between two commits
+# (the checkout must be at the second one)
+install_deps_if_changed() {
+    if ! git diff --quiet "$1" "$2" -- requirements.txt; then
         echo "requirements.txt changed, installing dependencies"
         venv/bin/pip install -r requirements.txt || return 1
     fi
+}
+
+# Both must answer 200 within the limits: /healthz (database readable) and /
+# (the page renders, slow today). Retries while the app starts.
+check_health() {
+    local port=$1 attempt
+    for attempt in $(seq 1 "$HEALTH_RETRIES"); do
+        sleep "$HEALTH_INTERVAL"
+        if curl -fsS -o /dev/null --max-time "$HEALTH_TIMEOUT" "http://localhost:${port}/healthz" \
+            && curl -fsS -o /dev/null --max-time "$HEALTH_PAGE_TIMEOUT" "http://localhost:${port}/"; then
+            echo "Health check passed on port ${port}"
+            return 0
+        fi
+        echo "Health check attempt ${attempt}/${HEALTH_RETRIES} failed"
+    done
+    echo "Health check failed: /healthz and / on port ${port} did not both answer 200" >&2
+    return 1
+}
+
+# Everything after the pull. set -e does not apply here (the caller tests the
+# result), so every step checks its own status.
+apply_release() {
+    local old_commit=$1 new_commit=$2 port
+    install_deps_if_changed "$old_commit" "$new_commit" || return 1
 
     # Consistent copy of the database (SQLite backup API) with the scraper idle:
     # we hold scraper.lock. It skips (exit 0) when the disk is low; a failed
     # backup stops the deploy before anything restarts.
     echo "Backing up the database"
-    # BACKUP_CMD and SYSTEMCTL are meant to word-split
+    # BACKUP_CMD is meant to word-split
     # shellcheck disable=SC2086
     if ! $BACKUP_CMD; then
         echo "Database backup failed; not restarting the web app" >&2
         return 1
     fi
 
-    # shellcheck disable=SC2086
-    $SYSTEMCTL restart "$SERVICE" || return 1
+    RESTARTED=1  # Even a failing restart may have stopped the service
+    restart_service || return 1
 
-    local port attempt
+    # PORT from .env (plain KEY=value lines)
     port=$(env_value PORT)
-    port="${port:-5000}"
-    for attempt in $(seq 1 "$HEALTH_RETRIES"); do
-        sleep "$HEALTH_INTERVAL"
-        if curl -fsS -o /dev/null "http://localhost:${port}/"; then
-            echo "Health check passed on port ${port}"
-            return 0
-        fi
-        echo "Health check attempt ${attempt}/${HEALTH_RETRIES} failed"
-    done
+    check_health "${port:-5000}"
+}
 
-    echo "Health check failed: http://localhost:${port}/ did not respond" >&2
+# Put the previous commit (and its dependencies) back. If the web app had been
+# restarted, restart it and check it again. Sets ROLLBACK_NOTE.
+rollback_release() {
+    local old_commit=$1 new_commit=$2 port
+    echo "Rolling back ${new_commit:0:7} -> ${old_commit:0:7}" >&2
+    if ! git reset --hard "$old_commit"; then
+        ROLLBACK_NOTE="rollback failed: git reset to ${old_commit:0:7}; the checkout is at ${new_commit:0:7}"
+        return 1
+    fi
+    if ! install_deps_if_changed "$new_commit" "$old_commit"; then
+        ROLLBACK_NOTE="rolled back the code to ${old_commit:0:7} but reinstalling its dependencies failed"
+        return 1
+    fi
+    if [ "$RESTARTED" -eq 0 ]; then
+        ROLLBACK_NOTE="rolled back to ${old_commit:0:7} (the web app was not restarted)"
+        return 0
+    fi
+    port=$(env_value PORT)
+    if restart_service && check_health "${port:-5000}"; then
+        ROLLBACK_NOTE="rolled back to ${old_commit:0:7}, healthy"
+        return 0
+    fi
+    ROLLBACK_NOTE="rolled back to ${old_commit:0:7} but it is NOT healthy: check the web app"
+    return 1
+}
+
+# Pull, deploy, and undo the pull if anything fails. Returns non-zero
+# whenever the new version is not live.
+deploy_release() {
+    local old_commit new_commit
+    ROLLBACK_NOTE=""
+    RESTARTED=0
+    old_commit=$(git rev-parse HEAD) || return 1
+    git pull --ff-only || return 1
+    new_commit=$(git rev-parse HEAD) || return 1
+
+    if apply_release "$old_commit" "$new_commit"; then
+        return 0
+    fi
+    if [ "$old_commit" = "$new_commit" ]; then
+        ROLLBACK_NOTE="nothing to roll back to"
+        return 1
+    fi
+    rollback_release "$old_commit" "$new_commit" || true
     return 1
 }
 
@@ -296,9 +364,9 @@ worker() {
     else
         # Keyed by origin/main so the same commit is not retried on every call
         commit=$(git rev-parse origin/main)
-        write_state failed "$commit" "Deploy of ${commit:0:7} failed"
-        log "Deploy of ${commit:0:7} failed"
-        notify "Deploy of ${commit:0:7} failed (see $DEPLOY_LOG)"
+        write_state failed "$commit" "Deploy of ${commit:0:7} failed${ROLLBACK_NOTE:+; $ROLLBACK_NOTE}"
+        log "Deploy of ${commit:0:7} failed${ROLLBACK_NOTE:+; $ROLLBACK_NOTE}"
+        notify "Deploy of ${commit:0:7} failed${ROLLBACK_NOTE:+; $ROLLBACK_NOTE} (see $DEPLOY_LOG)"
     fi
     return "$rc"
 }

@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -23,21 +23,39 @@ DEPLOYED, FAILED, IN_PROGRESS = 0, 1, 10
 
 
 class HealthServer:
-    """Answers 200, or 500 while healthy is False."""
+    """Fake web app: /healthz answers 200 or 500, / answers 200 or 500 after a
+    delay. `broken_file`: both fail while this file exists (a "bad commit")."""
 
     def __init__(self):
         outer = self
-        self.healthy = True
+        self.healthy = True       # /healthz
+        self.page_ok = True       # /
+        self.healthz_delay = 0
+        self.page_delay = 0
+        self.broken_file = None
+        self.paths = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
-                self.send_response(200 if outer.healthy else 500)
-                self.end_headers()
+                outer.paths.append(self.path)
+                broken = outer.broken_file is not None and os.path.exists(outer.broken_file)
+                if self.path == "/healthz":
+                    time.sleep(outer.healthz_delay)
+                    ok = outer.healthy and not broken
+                else:
+                    time.sleep(outer.page_delay)
+                    ok = outer.page_ok and not broken
+                try:
+                    self.send_response(200 if ok else 500)
+                    self.end_headers()
+                except OSError:  # curl gave up (--max-time)
+                    pass
 
             def log_message(self, *args):
                 pass
 
-        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -83,6 +101,7 @@ class TestDeploy(unittest.TestCase):
 
         self.health = HealthServer()
         self.addCleanup(self.health.close)
+        self.health.broken_file = str(self.app / "BROKEN")
         (self.app / ".env").write_text("PORT=%d\nLOG_DIR=%s\n" % (self.health.port, self.logs))
 
         fake_systemctl = root / "systemctl"
@@ -98,7 +117,7 @@ class TestDeploy(unittest.TestCase):
 
         self.env = dict(
             os.environ, DEPLOY_APP_DIR=str(self.app), DEPLOY_SYSTEMCTL=str(fake_systemctl),
-            DEPLOY_BACKUP_CMD=str(self.fake_backup), DEPLOY_WAIT_POLL="0.2", DEPLOY_HEALTH_INTERVAL="0.1", **GIT_ENV)
+            DEPLOY_BACKUP_CMD=str(self.fake_backup), DEPLOY_WAIT_POLL="0.2", DEPLOY_HEALTH_INTERVAL="0.1", DEPLOY_HEALTH_RETRIES="3", **GIT_ENV)
         self.addCleanup(self._kill_worker)
         self.sleepers = []
         self.addCleanup(self._kill_sleepers)
@@ -219,11 +238,14 @@ class TestDeploy(unittest.TestCase):
 
     def test_failed_backup_stops_the_deploy_before_the_restart(self):
         self._push_commit(app_file="x\n")
+        before = self._head(self.app)
         env = {"DEPLOY_BACKUP_CMD": str(self.failing_backup)}
         self._entry(**env)
         code, out = self._wait_done(**env)
         self.assertEqual(code, FAILED, out)
         self.assertIn("Database backup failed", out)
+        self.assertIn("rolled back to", out)
+        self.assertEqual(self._head(self.app), before)  # The pull was undone
         self.assertEqual(self._restarts(), [])
         self.assertFalse((self.logs / "deploy.pending").exists())
         self.assertFalse((self.logs / "scraper.lock").exists())
@@ -306,18 +328,21 @@ class TestDeploy(unittest.TestCase):
         self.assertEqual(code, DEPLOYED, out)
 
     def test_failed_deploy_is_reported_and_not_retried_until_main_moves(self):
+        before = self._head(self.app)
         self._push_commit(app_file="x\n")
-        self.health.healthy = False
+        self.health.healthy = False  # Even the previous version fails: nothing to blame
 
         self._entry()
         code, out = self._wait_done()
         self.assertEqual(code, FAILED, out)
         self.assertIn("DEPLOY_STATE=failed", out)
-        self.assertIn("Health check failed", out)  # log tail
+        self.assertIn("NOT healthy", out)
+        self.assertEqual(self._head(self.app), before)
+        self.assertEqual(len(self._restarts()), 2)  # The deploy and the rollback
 
         code, out = self._entry()
         self.assertEqual(code, FAILED, out)
-        self.assertEqual(self._restarts(), ["restart job-scraper-web"])  # no retry
+        self.assertEqual(len(self._restarts()), 2)  # No retry
         self.assertEqual(self._log().count("Deploy worker started"), 1)
         # A failed deploy must not leave cron blocked
         self.assertFalse((self.logs / "deploy.pending").exists())
@@ -329,7 +354,95 @@ class TestDeploy(unittest.TestCase):
         self._entry()
         code, out = self._wait_done()
         self.assertEqual(code, DEPLOYED, out)
+        self.assertEqual(self._head(self.app), self._head(self.work))
+
+    def test_unhealthy_deploy_is_rolled_back_to_the_previous_commit(self):
+        before = self._head(self.app)
+        self._push_commit("bad commit", BROKEN="1\n")
+
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("rolled back to %s, healthy" % before[:7], out)
+        self.assertEqual(self._head(self.app), before)
+        self.assertFalse((self.app / "BROKEN").exists())
+        # Restarted for the deploy, then again on the old code
         self.assertEqual(len(self._restarts()), 2)
+        self.assertEqual(self.health.paths[-2:], ["/healthz", "/"])  # And it checked it
+        # The bad commit is not retried while main stays on it...
+        code, _ = self._entry()
+        self.assertEqual(code, FAILED)
+        self.assertEqual(len(self._restarts()), 2)
+        # ...but the fix on top of it is deployed
+        (self.work / "BROKEN").unlink()
+        self._push_commit("remove BROKEN")
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertEqual(self._head(self.app), self._head(self.work))
+
+    def test_failing_page_rolls_back_even_if_healthz_is_fine(self):
+        before = self._head(self.app)
+        self._push_commit(app_file="x\n")
+        self.health.page_ok = False
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, FAILED, out)
+        self.assertEqual(self._head(self.app), before)
+        self.assertIn("/healthz", self.health.paths)
+
+    def test_slow_page_is_tolerated(self):
+        self._push_commit(app_file="x\n")
+        self.health.page_delay = 1.5  # Like GET / taking seconds
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertEqual(len(self._restarts()), 1)
+
+    def test_health_requests_have_a_timeout(self):
+        before = self._head(self.app)
+        self._push_commit(app_file="x\n")
+        self.health.healthz_delay = 3
+        env = {"DEPLOY_HEALTH_TIMEOUT": "1", "DEPLOY_HEALTH_RETRIES": "2"}
+        self._entry(**env)
+        code, out = self._wait_done(**env)
+        self.assertEqual(code, FAILED, out)
+        self.assertEqual(self._head(self.app), before)
+
+    def test_rollback_reinstalls_the_previous_dependencies(self):
+        before = self._head(self.app)
+        self._push_commit("bad deps", BROKEN="1\n", **{"requirements.txt": "requests\nflask\n"})
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, FAILED, out)
+        self.assertEqual(self._head(self.app), before)
+        self.assertEqual((self.app / "requirements.txt").read_text(), "requests\n")
+        # Once for the new requirements, once to put the old ones back
+        self.assertEqual(len(self.pip_calls.read_text().splitlines()), 2)
+
+    def test_rollback_without_restart_when_the_backup_fails(self):
+        before = self._head(self.app)
+        self._push_commit("deps", **{"requirements.txt": "requests\nflask\n"})
+        env = {"DEPLOY_BACKUP_CMD": str(self.failing_backup)}
+        self._entry(**env)
+        code, out = self._wait_done(**env)
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("the web app was not restarted", out)
+        self.assertEqual(self._head(self.app), before)
+        self.assertEqual(self._restarts(), [])
+
+    def test_failure_with_nothing_to_roll_back_to(self):
+        # Re-queued deploy of a commit that is already checked out
+        head = self._head(self.app)
+        self.logs.mkdir()
+        (self.logs / "deploy.state").write_text(
+            "state=pending\ntarget=%s\nmessage=queued\nupdated=x\n" % head)
+        self.health.healthy = False
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("nothing to roll back to", out)
+        self.assertEqual(self._head(self.app), head)
 
     def test_interrupted_worker_is_requeued(self):
         self._push_commit(app_file="x\n")
