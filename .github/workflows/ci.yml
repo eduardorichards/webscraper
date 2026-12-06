@@ -31,7 +31,7 @@ jobs:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     environment: production
     concurrency:
       group: deploy
@@ -44,9 +44,11 @@ jobs:
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
 
-      # The server's authorized_keys forces this key to run deploy.sh,
-      # so no remote command is sent.
-      - name: Deploy over SSH
+      # The server's authorized_keys forces this key to run deploy.sh, so no
+      # remote command is sent. Each call queues the deploy (or reports its
+      # state) and returns at once; the waiting for a running scraper happens
+      # on the server. Exit codes: 0 deployed, 10 queued or running, 1 failed.
+      - name: Queue deploy and follow its status
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -56,13 +58,45 @@ jobs:
           touch "$key_file"
           chmod 600 "$key_file"
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$key_file"
-          ssh -T \
-            -i "$key_file" \
-            -o BatchMode=yes \
-            -o IdentitiesOnly=yes \
-            -o StrictHostKeyChecking=accept-new \
-            -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
-            "$DEPLOY_USER@$DEPLOY_HOST"
+
+          deadline=$((SECONDS + 480))
+          connect_failures=0
+          while true; do
+            rc=0
+            out=$(ssh -T \
+              -i "$key_file" \
+              -o BatchMode=yes \
+              -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=accept-new \
+              -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" \
+              "$DEPLOY_USER@$DEPLOY_HOST" 2>&1) || rc=$?
+            printf '%s\n' "$out"
+            case "$rc" in
+              0)
+                echo "Deploy finished"
+                exit 0
+                ;;
+              10)
+                connect_failures=0
+                ;;
+              255)
+                connect_failures=$((connect_failures + 1))
+                if [ "$connect_failures" -ge 3 ]; then
+                  echo "::error::Could not reach the server over SSH"
+                  exit 255
+                fi
+                ;;
+              *)
+                echo "::error::Deploy failed (exit code $rc)"
+                exit "$rc"
+                ;;
+            esac
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::warning::The deploy is still queued on the server (waiting for a running scraper). It continues there by itself; this step does not wait any longer."
+              exit 0
+            fi
+            sleep 30
+          done
 
       - name: Remove SSH key
         if: always()

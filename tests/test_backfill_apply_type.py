@@ -259,6 +259,30 @@ class TestLock(BackfillTestCase):
         self.assertEqual(self.lock_path.read_text().strip(), str(os.getpid()))
         self.assertIsNone(self._rows()['4000000001']['apply_type'])
 
+    def test_exits_when_deploy_is_pending(self):
+        self._insert('4000000001')
+        self.lock_path.parent.mkdir(parents=True)
+        (self.lock_path.parent / 'deploy.pending').write_text(f"{os.getpid()} 2026-12-06T10:00:00Z\n")
+
+        code, requested, output = self._run([])
+
+        self.assertEqual(code, 1)
+        self.assertEqual(requested, [])
+        self.assertIn(f'A deploy is pending (PID {os.getpid()})', output)
+        self.assertFalse(self.lock_path.exists())
+        self.assertIsNone(self._rows()['4000000001']['apply_type'])
+
+    def test_ignores_stale_deploy_pending(self):
+        self._insert('4000000001')
+        self.lock_path.parent.mkdir(parents=True)
+        (self.lock_path.parent / 'deploy.pending').write_text("999999999 2026-12-06T10:00:00Z\n")
+
+        with mock.patch.object(backfill_script, '_pid_alive', return_value=False):
+            code, requested, _ = self._run([], pages={'4000000001': {'html': b'<html></html>'}})
+
+        self.assertEqual(code, 0)
+        self.assertEqual(requested, ['4000000001'])
+
     def test_replaces_stale_lock_and_releases_it(self):
         self._insert('4000000001')
         for content in ('999999999\n', 'garbage\n', ''):

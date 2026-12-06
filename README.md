@@ -480,14 +480,54 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and every
      OAuth client. The server is not exposed to the internet.
    - It opens an SSH connection with a dedicated deploy key and sends no command. The server's
      `authorized_keys` **forces** that key to run `deploy.sh`, so the key cannot do anything else.
-   - **`deploy.sh`** runs `git pull --ff-only`, reinstalls dependencies only if
-     `requirements.txt` changed, restarts `job-scraper-web`, and runs a **health check**
-     (`curl` on `http://localhost:$PORT/`, `PORT` read from `.env`, default 5000). A failed
-     check fails the workflow. It prints the deployed short commit hash.
+   - **`deploy.sh`** returns at once: it queues the deploy and reports its status (see
+     "Deploy queue" below). The workflow asks again every 30 s for up to 8 minutes. If the deploy
+     is still queued by then (a scraper run is in progress), the step ends with a warning and
+     the deploy continues on the server by itself.
 
 Deploys never overlap (concurrency group `deploy`, queued rather than cancelled). Pull requests,
 including those from forks, only run tests and get no secrets. Actions are pinned to commit
 SHAs, and Dependabot (`.github/dependabot.yml`) proposes updates weekly.
+
+### Deploy queue
+
+Scraper runs can last hours (rate limits, backfills), far longer than a CI job, so the waiting
+happens on the server. Every call of `deploy.sh` means "make sure `origin/main` is deployed" and
+is idempotent; its exit code is the status:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Deployed (or already up to date); prints `Deployed <hash>` |
+| 10 | Queued or running; prints `DEPLOY_STATE=pending\|running ...` |
+| 1 | The deploy of this commit failed; prints the end of `deploy.log`. It is not retried until `main` moves |
+
+When there is something to deploy, `deploy.sh` starts a detached worker (`deploy.sh --worker`,
+only ever started by the script itself; the forced command takes no arguments). The worker:
+
+1. writes `LOG_DIR/deploy.pending` (`<worker pid> <timestamp>`): while it exists and its PID is
+   alive, `run_scraper.sh` and `scripts/backfill_apply_type.py` skip with a clear message;
+2. waits for `scraper.lock` (a running cron run or backfill) to be released, then takes it itself;
+3. runs `git pull --ff-only`, installs dependencies if `requirements.txt` changed, restarts
+   `job-scraper-web` and health-checks it;
+4. releases the lock and removes `deploy.pending` (also when the deploy fails, so cron resumes).
+
+The worker **never forces**: it waits as long as the scraper runs. After `DEPLOY_WAIT_TIMEOUT`
+(default 129600 s = 36 h, longer than a backfill) it logs and notifies once, and keeps waiting.
+Optional overrides, read from the environment of the process: `DEPLOY_WAIT_TIMEOUT`,
+`DEPLOY_WAIT_POLL` (30 s), `DEPLOY_HEALTH_INTERVAL` (2 s).
+
+State and logs are in `LOG_DIR` (default `data/logs`): `deploy.state`, `deploy.pending`,
+`deploy.worker.pid`, `deploy.log`. Useful commands on the server:
+
+```bash
+cat data/logs/deploy.state        # state=pending|running|deployed|failed, target, message
+tail -f data/logs/deploy.log
+rm data/logs/deploy.state         # forget a failed deploy so the next call retries it
+```
+
+If the server reboots or the worker is killed while waiting, `deploy.pending` becomes stale
+(its PID is gone): cron removes it and resumes, and the next `deploy.sh` call (the next push, or
+`./deploy.sh` by hand) queues the deploy again.
 
 ### Required secrets
 

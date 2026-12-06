@@ -36,6 +36,21 @@ if [ "$#" -gt 0 ]; then
     RUN_ARGS=" ($*)"
 fi
 
+# A deploy is waiting for the running scraper to finish (deploy.sh writes
+# "<worker pid> <timestamp>"). Starting now would only delay it, so skip. A file
+# whose worker is gone is stale and removed.
+PENDING_FILE="$LOG_DIR/deploy.pending"
+if [ -f "$PENDING_FILE" ]; then
+    PENDING_PID=""
+    read -r PENDING_PID _ < "$PENDING_FILE" || true
+    if [ -n "$PENDING_PID" ] && kill -0 "$PENDING_PID" 2>/dev/null; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - Deploy pending (PID $PENDING_PID), skipping run$RUN_ARGS." >> "$LOG_FILE"
+        exit 0
+    fi
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - Stale deploy.pending found, removing." >> "$LOG_FILE"
+    rm -f "$PENDING_FILE"
+fi
+
 # Prevent overlapping runs
 if [ -f "$LOCK_FILE" ]; then
     LOCK_PID=$(cat "$LOCK_FILE")
