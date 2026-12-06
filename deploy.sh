@@ -44,6 +44,9 @@ SYSTEMCTL="${DEPLOY_SYSTEMCTL:-sudo -n systemctl}"  # -n: fail instead of prompt
 BACKUP_CMD="${DEPLOY_BACKUP_CMD:-venv/bin/python -m scripts.backup_db}"
 # We hold scraper.lock here, so heavy migrations may run (--assume-idle)
 MIGRATE_CMD="${DEPLOY_MIGRATE_CMD:-venv/bin/python -m scripts.migrate --allow-heavy --assume-idle}"
+# Telegram settings: KEY=value lines in this file (outside git, mode 600), see README
+NOTIFY_FILE="${DEPLOY_NOTIFY_FILE:-}"            # default: $APP_DIR/.deploy-notify
+NOTIFY_URL="${DEPLOY_NOTIFY_URL:-https://api.telegram.org}"
 PYTHON="${DEPLOY_PYTHON:-python3}"            # builds the virtualenvs (server: 3.8)
 KEEP_RELEASES="${DEPLOY_KEEP_RELEASES:-5}"
 
@@ -69,9 +72,39 @@ utc_now() {
     date -u '+%Y-%m-%dT%H:%M:%SZ'
 }
 
-# Hook for deploy events (timeout, failure, success); notifications are not wired yet.
+# Value of KEY in a file of plain KEY=value lines; never source such a file
+file_value() {
+    if [ -f "$1" ]; then
+        sed -n "s/^$2=//p" "$1" | tail -n 1 | tr -d '[:space:]'
+    fi
+}
+
+telegram_configured() {
+    [ -n "$(file_value "$NOTIFY_FILE" TELEGRAM_BOT_TOKEN)" ] \
+        && [ -n "$(file_value "$NOTIFY_FILE" TELEGRAM_CHAT_ID)" ]
+}
+
+# Send $1 to the Telegram chat from the settings file. Returns non-zero if the
+# request failed. The token travels in a curl config on stdin, so it is in
+# neither the process list nor an error message.
+send_telegram() {
+    local token chat_id
+    token=$(file_value "$NOTIFY_FILE" TELEGRAM_BOT_TOKEN)
+    chat_id=$(file_value "$NOTIFY_FILE" TELEGRAM_CHAT_ID)
+    printf 'url = "%s/bot%s/sendMessage"\n' "$NOTIFY_URL" "$token" \
+        | curl -fsS -o /dev/null --max-time 15 -K - \
+            --data-urlencode "chat_id=$chat_id" \
+            --data-urlencode "text=$1" 2>&1 | sed "s/$token/<token>/g" >&2
+    return "${PIPESTATUS[1]}"
+}
+
+# Deploy events (success, failure and rollback, long wait): always logged; sent
+# to Telegram when it is configured. A failed notification never fails a deploy.
 notify() {
     log "NOTIFY: $*"
+    if telegram_configured; then
+        send_telegram "[$(hostname -s)] $*" || log "The Telegram notification could not be sent"
+    fi
 }
 
 # KEY from .env (plain KEY=value lines); never source the file here
@@ -102,6 +135,7 @@ init_paths() {
     VENVS_DIR="$APP_DIR/venvs"
     CURRENT_LINK="$APP_DIR/current"
     MODE_FILE="$APP_DIR/.releases-enabled"
+    NOTIFY_FILE="${NOTIFY_FILE:-$APP_DIR/.deploy-notify}"
 }
 
 # --- state ---------------------------------------------------------------
@@ -233,7 +267,7 @@ acquire_scraper_lock() {
         if [ "$notified" -eq 0 ] && [ $((SECONDS - start)) -ge "$WAIT_TIMEOUT" ]; then
             notified=1
             log "Still waiting after ${WAIT_TIMEOUT}s; the deploy stays pending."
-            notify "Deploy of $(state_get target | cut -c1-7) is still pending after ${WAIT_TIMEOUT}s: the scraper lock is held (PID ${holder:-?}). It will deploy when the run ends."
+            notify "⏳ Deploy of $(state_get target | cut -c1-7) is still pending after ${WAIT_TIMEOUT}s: the scraper lock is held (PID ${holder:-?}). It will deploy when the run ends."
         fi
         sleep "$WAIT_POLL"
     done
@@ -607,6 +641,20 @@ Next, in this order (see README "Release directories"):
 MSG
 }
 
+# deploy.sh --notify-test: send a test message to check the Telegram settings.
+notify_test_command() {
+    if ! telegram_configured; then
+        echo "Not configured: $NOTIFY_FILE needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID" >&2
+        return 1
+    fi
+    if send_telegram "[$(hostname -s)] 🔔 Test message from deploy.sh"; then
+        echo "Test message sent"
+    else
+        echo "Could not send the message (wrong token or chat id, or no network)" >&2
+        return 1
+    fi
+}
+
 # deploy.sh --rollback: point `current` at the previous release and restart.
 rollback_command() {
     cd "$APP_DIR"
@@ -642,6 +690,19 @@ deploy_release() {
     fi
 }
 
+# First line of a commit message (empty if unknown)
+commit_subject() {
+    git log -1 --format=%s "$1" 2>/dev/null || true
+}
+
+# 🚨 when the rollback also left the web app unhealthy, ❌ otherwise
+failure_icon() {
+    case "$ROLLBACK_NOTE" in
+        *"NOT healthy"*|*"rollback failed"*) echo "🚨" ;;
+        *) echo "❌" ;;
+    esac
+}
+
 worker() {
     cd "$APP_DIR"
     mkdir -p "$LOG_DIR"
@@ -663,13 +724,13 @@ worker() {
         commit=$(live_commit)
         write_state deployed "$commit" "Deployed ${commit:0:7}"
         log "Deployed ${commit:0:7}"
-        notify "Deployed ${commit:0:7}"
+        notify "✅ Deployed ${commit:0:7}: $(commit_subject "$commit")"
     else
         # Keyed by origin/main so the same commit is not retried on every call
         commit=$(git rev-parse origin/main)
         write_state failed "$commit" "Deploy of ${commit:0:7} failed${ROLLBACK_NOTE:+; $ROLLBACK_NOTE}"
         log "Deploy of ${commit:0:7} failed${ROLLBACK_NOTE:+; $ROLLBACK_NOTE}"
-        notify "Deploy of ${commit:0:7} failed${ROLLBACK_NOTE:+; $ROLLBACK_NOTE} (see $DEPLOY_LOG)"
+        notify "$(failure_icon) Deploy of ${commit:0:7} failed${ROLLBACK_NOTE:+; $ROLLBACK_NOTE}. $(commit_subject "$commit") (see $DEPLOY_LOG)"
     fi
     return "$rc"
 }
@@ -680,6 +741,7 @@ main() {
         --worker) worker ;;
         --bootstrap) bootstrap_command ;;
         --rollback) rollback_command ;;
+        --notify-test) notify_test_command ;;
         *) entry ;;
     esac
 }
