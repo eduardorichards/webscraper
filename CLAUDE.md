@@ -938,8 +938,15 @@ Every push to `main` runs `.github/workflows/ci.yml`:
      deploy before the restart. Restore steps are in the README ("Database backups").
    - While `deploy.pending` names a live worker, `run_scraper.sh` and the backfill skip.
      A stale file (dead PID) is removed.
-   - It never forces: after `DEPLOY_WAIT_TIMEOUT` (default 36 h) it only notifies (log line for
-     now) once and keeps waiting.
+   - It never forces: after `DEPLOY_WAIT_TIMEOUT` (default 36 h) it only notifies, once, and
+     keeps waiting.
+   - Notifications: `notify()` logs every event and, if `$APP/.deploy-notify` has
+     `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (plain lines, mode 600, untracked), sends it to
+     Telegram: ✅ deployed, ❌ failed + rollback outcome, 🚨 failed and not healthy after the
+     rollback, ⏳ still waiting. The token goes to curl in a config on stdin (not in `ps` or error
+     text); a failed send is logged and never fails the deploy. `./deploy.sh --notify-test` checks
+     the setup; setup steps are in the README ("Deploy notifications"). Never log or print the
+     token.
    - State/logs next to the lock: `deploy.state`, `deploy.pending`, `deploy.worker.pid`,
      `deploy.log`. Covered by `tests/test_deploy.py` (temp origin/clone, fake systemctl).
 

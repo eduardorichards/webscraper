@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -34,6 +35,8 @@ class HealthServer:
         self.page_delay = 0
         self.broken_file = None
         self.paths = []
+        self.posts = []           # (path, form fields) of POSTs: the Telegram API
+        self.notify_status = 200
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -50,6 +53,13 @@ class HealthServer:
                     self.end_headers()
                 except OSError:  # curl gave up (--max-time)
                     pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                fields = parse_qs(self.rfile.read(length).decode("utf-8"))
+                outer.posts.append((self.path, {k: v[0] for k, v in fields.items()}))
+                self.send_response(outer.notify_status)
+                self.end_headers()
 
             def log_message(self, *args):
                 pass
@@ -135,7 +145,7 @@ class DeployCase(unittest.TestCase):
             os.environ, DEPLOY_APP_DIR=str(self.app), DEPLOY_SYSTEMCTL=str(fake_systemctl),
             DEPLOY_BACKUP_CMD=str(self.fake_backup), DEPLOY_MIGRATE_CMD=str(self.fake_migrate),
             DEPLOY_PYTHON=str(self.fake_python),
-            DEPLOY_WAIT_POLL="0.2", DEPLOY_HEALTH_INTERVAL="0.1", DEPLOY_HEALTH_RETRIES="3", **GIT_ENV)
+            DEPLOY_NOTIFY_URL="http://127.0.0.1:%d" % self.health.port, DEPLOY_WAIT_POLL="0.2", DEPLOY_HEALTH_INTERVAL="0.1", DEPLOY_HEALTH_RETRIES="3", **GIT_ENV)
         self.addCleanup(self._kill_worker)
         self.sleepers = []
         self.addCleanup(self._kill_sleepers)
@@ -348,7 +358,7 @@ class TestDeploy(DeployCase):
 
         log = self._log()
         self.assertEqual(log.count("Still waiting after 1s"), 1)
-        self.assertIn("NOTIFY: Deploy of", log)
+        self.assertIn("NOTIFY: ⏳ Deploy of", log)
         # Never forces: still pending, lock untouched, code untouched
         code, _ = self._entry()
         self.assertEqual(code, IN_PROGRESS)
@@ -492,6 +502,129 @@ class TestDeploy(DeployCase):
         self.assertEqual(code, DEPLOYED, out)
         self.assertFalse((self.logs / "deploy.pending").exists())
 
+
+
+class TestNotifications(DeployCase):
+    """Telegram messages for deploy events (the API is the local fake server)."""
+
+    TOKEN = "123456:ABC-def_GHI"
+
+    def _configure(self, text=None):
+        (self.app / ".deploy-notify").write_text(
+            text or "TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=42\n" % self.TOKEN)
+
+    def _messages(self):
+        return [fields["text"] for _, fields in self.health.posts]
+
+    def test_nothing_is_sent_without_settings(self):
+        self._push_commit(app_file="x\n")
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertEqual(self.health.posts, [])
+        self.assertIn("NOTIFY: ✅ Deployed", self._log())  # Still logged
+
+    def test_success_message(self):
+        self._configure()
+        self._push_commit("Add the shiny feature", app_file="x\n")
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertEqual(len(self.health.posts), 1)
+        path, fields = self.health.posts[0]
+        self.assertEqual(path, "/bot%s/sendMessage" % self.TOKEN)
+        self.assertEqual(fields["chat_id"], "42")
+        self.assertRegex(fields["text"], r"^\[.+\] ✅ Deployed [0-9a-f]{7}: Add the shiny feature$")
+        self.assertNotIn(self.TOKEN, self._log())
+
+    def test_failed_deploy_with_rollback_message(self):
+        self._configure()
+        before = self._head(self.app)
+        self._push_commit("Break the app", BROKEN="1\n")
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, FAILED, out)
+        self.assertEqual(len(self.health.posts), 1)
+        text = self._messages()[0]
+        self.assertIn("❌ Deploy of", text)
+        self.assertIn("failed; rolled back to %s, healthy" % before[:7], text)
+        self.assertIn("Break the app", text)
+
+    def test_unhealthy_after_rollback_is_flagged_as_an_alarm(self):
+        self._configure()
+        self._push_commit("Break everything", app_file="x\n")
+        self.health.healthy = False  # The previous version fails too
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("🚨 Deploy of", self._messages()[0])
+        self.assertIn("NOT healthy", self._messages()[0])
+
+    def test_long_wait_is_notified_once(self):
+        self._configure()
+        sleeper = subprocess.Popen(["sleep", "60"])
+        self.sleepers.append(sleeper)
+        self.logs.mkdir(exist_ok=True)
+        (self.logs / "scraper.lock").write_text("%d\n" % sleeper.pid)
+        self._push_commit(app_file="x\n")
+
+        self._entry(DEPLOY_WAIT_TIMEOUT="1")
+        self.assertTrue(self._wait_for(lambda: self.health.posts, 8))
+        time.sleep(1.5)
+        self.assertEqual(len(self.health.posts), 1)
+        self.assertIn("⏳ Deploy of", self._messages()[0])
+        self.assertIn("still pending after 1s", self._messages()[0])
+        self.assertEqual(self._restarts(), [])  # Notifying doesn't force anything
+
+    def test_a_failing_telegram_never_fails_the_deploy(self):
+        self._configure()
+        self.health.notify_status = 401  # Wrong token
+        self._push_commit(app_file="x\n")
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, DEPLOYED, out)
+        log = self._log()
+        self.assertIn("The Telegram notification could not be sent", log)
+        self.assertNotIn(self.TOKEN, log)  # Not even in curl's error text
+
+    def test_unreachable_telegram_never_fails_the_deploy(self):
+        self._configure()
+        self._push_commit(app_file="x\n")
+        env = {"DEPLOY_NOTIFY_URL": "http://127.0.0.1:1"}  # Nothing listens
+        self._entry(**env)
+        code, out = self._wait_done(**env)
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertIn("could not be sent", self._log())
+        self.assertNotIn(self.TOKEN, self._log())
+
+    def test_settings_file_needs_both_values(self):
+        self._configure("TELEGRAM_BOT_TOKEN=%s\n" % self.TOKEN)
+        self._push_commit(app_file="x\n")
+        self._entry()
+        self.assertEqual(self._wait_done()[0], DEPLOYED)
+        self.assertEqual(self.health.posts, [])
+
+    def _notify_test(self):
+        return subprocess.run(
+            ["bash", str(self.app / "deploy.sh"), "--notify-test"], env=self.env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=30)
+
+    def test_notify_test_command(self):
+        result = self._notify_test()
+        self.assertEqual(result.returncode, 1)  # Not configured
+        self.assertIn("Not configured", result.stdout)
+
+        self._configure("TELEGRAM_BOT_TOKEN= %s \nTELEGRAM_CHAT_ID=42\n" % self.TOKEN)
+        result = self._notify_test()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Test message sent", result.stdout)
+        self.assertIn("Test message from deploy.sh", self._messages()[0])
+
+        self.health.notify_status = 400
+        result = self._notify_test()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Could not send", result.stdout)
+        self.assertNotIn(self.TOKEN, result.stdout)  # curl's error text is scrubbed
 
 
 class TestReleases(DeployCase):

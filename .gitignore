@@ -45,3 +45,10 @@ snapshots/
 
 # Private analysis of job history (lives in a separate private repo)
 analysis/
+
+# Deploy state kept next to the checkout on the server (see README "Release directories")
+/releases/
+/venvs/
+/current
+/.releases-enabled
+/.deploy-notify

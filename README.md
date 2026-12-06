@@ -533,6 +533,45 @@ If the server reboots or the worker is killed while waiting, `deploy.pending` be
 (its PID is gone): cron removes it and resumes, and the next `deploy.sh` call (the next push, or
 `./deploy.sh` by hand) queues the deploy again.
 
+### Deploy notifications (Telegram)
+
+`deploy.sh` can message a Telegram chat about deploys (a free bot, nothing to host). It sends:
+
+| Message | When |
+|---|---|
+| `✅ Deployed <hash>: <commit subject>` | the deploy finished and passed the health check |
+| `❌ Deploy of <hash> failed; rolled back to <hash>, healthy. <subject>` | it failed and the previous release is running again |
+| `🚨 Deploy of <hash> failed; ... NOT healthy` | it failed **and** the web app is down after the rollback: look at it now |
+| `⏳ Deploy of <hash> is still pending after 36h...` | a scraper run or backfill has held the lock longer than `DEPLOY_WAIT_TIMEOUT` (sent once; the deploy keeps waiting and never forces) |
+
+Messages start with the server's hostname. A failed notification (no network, wrong token) is
+logged in `deploy.log` and never fails a deploy. Without the settings file nothing is sent (the
+events are still logged).
+
+**Setup (once):**
+
+1. In Telegram, talk to **@BotFather**: `/newbot`, pick a name and a username. It gives you a
+   token like `123456:ABC-DEF...`. Treat it as a password.
+2. Open a chat with your new bot and send it any message (for a group: add the bot to the group
+   and write there).
+3. On the server, find the chat id without leaving the token in your shell history or in `ps`:
+   ```bash
+   read -rsp "Bot token: " TOKEN; echo
+   printf 'url = "https://api.telegram.org/bot%s/getUpdates"\n' "$TOKEN" | curl -s -K - | grep -o '"chat":{"id":-\?[0-9]*'
+   ```
+   The number after `"id":` is the chat id (negative for groups).
+4. Save the settings next to the checkout (not in git, readable only by you):
+   ```bash
+   umask 077
+   printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\n' "$TOKEN" "<chat id>" > /home/edu/job-scraper/.deploy-notify
+   unset TOKEN
+   ```
+5. Check it: `cd /home/edu/job-scraper && ./deploy.sh --notify-test` should send a test message.
+
+Plain `KEY=value` lines, no quotes. To stop the messages, delete the file; to rotate the token,
+`/revoke` it in BotFather and edit the file. `DEPLOY_NOTIFY_FILE` / `DEPLOY_NOTIFY_URL` override
+the file path and the API base URL (used by the tests).
+
 ### Release directories
 
 With `/home/edu/job-scraper/.releases-enabled` present, each deploy builds a self-contained
