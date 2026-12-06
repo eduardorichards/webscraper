@@ -121,6 +121,10 @@ class DeployCase(unittest.TestCase):
             '  chmod +x "$3/bin/pip"\n'
             '  echo "$3" >> "%s"\n'
             'fi') % (self.pip_calls, self.venv_calls))
+        self.migrate_cwd = root / "migrate_cwd.txt"
+        self.fake_migrate = self._script(
+            root / "migrate_ok", 'echo migrate >> "%s"\npwd >> "%s"' % (self.events, self.migrate_cwd))
+        self.failing_migrate = self._script(root / "migrate_fail", 'echo "bad migration" >&2\nexit 1')
         self.failing_backup = self._script(root / "backup_fail", 'echo "disk exploded" >&2\nexit 1')
         pip = self.app / "venv" / "bin" / "pip"
         pip.parent.mkdir(parents=True)
@@ -129,7 +133,8 @@ class DeployCase(unittest.TestCase):
 
         self.env = dict(
             os.environ, DEPLOY_APP_DIR=str(self.app), DEPLOY_SYSTEMCTL=str(fake_systemctl),
-            DEPLOY_BACKUP_CMD=str(self.fake_backup), DEPLOY_PYTHON=str(self.fake_python),
+            DEPLOY_BACKUP_CMD=str(self.fake_backup), DEPLOY_MIGRATE_CMD=str(self.fake_migrate),
+            DEPLOY_PYTHON=str(self.fake_python),
             DEPLOY_WAIT_POLL="0.2", DEPLOY_HEALTH_INTERVAL="0.1", DEPLOY_HEALTH_RETRIES="3", **GIT_ENV)
         self.addCleanup(self._kill_worker)
         self.sleepers = []
@@ -250,7 +255,21 @@ class TestDeploy(DeployCase):
         self._entry()
         code, out = self._wait_done()
         self.assertEqual(code, DEPLOYED, out)
-        self.assertEqual(self.events.read_text().split(), ["backup", "systemctl"])
+        self.assertEqual(self.events.read_text().split(), ["backup", "migrate", "systemctl"])
+
+    def test_failed_migration_stops_the_deploy_before_the_restart_and_undoes_the_pull(self):
+        before = self._head(self.app)
+        self._push_commit(app_file="x\n")
+        env = {"DEPLOY_MIGRATE_CMD": str(self.failing_migrate)}
+        self._entry(**env)
+        code, out = self._wait_done(**env)
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("Database migration failed", out)
+        self.assertIn("rolled back to", out)
+        self.assertEqual(self._head(self.app), before)
+        self.assertEqual(self._restarts(), [])
+        self.assertEqual(self.events.read_text().split(), ["backup"])  # The backup came first
+        self.assertFalse((self.logs / "scraper.lock").exists())
 
     def test_failed_backup_stops_the_deploy_before_the_restart(self):
         self._push_commit(app_file="x\n")
@@ -545,8 +564,9 @@ class TestReleases(DeployCase):
                          os.readlink(str(old / "venv")))
         self.assertEqual(len(self.venv_calls.read_text().splitlines()), 1)
         # The backup ran with the new release's code, before the switch/restart
-        self.assertEqual(self.events.read_text().split(), ["backup", "systemctl"])
+        self.assertEqual(self.events.read_text().split(), ["backup", "migrate", "systemctl"])
         self.assertEqual(Path(self.backup_cwd.read_text().strip()).name, target[:12])
+        self.assertEqual(Path(self.migrate_cwd.read_text().strip()).name, target[:12])
         # The checkout (and so deploy.sh) follows main
         self.assertEqual(self._head(self.app), target)
 
@@ -592,6 +612,17 @@ class TestReleases(DeployCase):
         env = {"DEPLOY_BACKUP_CMD": str(self.failing_backup)}
         code, out = self._deploy(**env)
         self.assertEqual(code, FAILED, out)
+        self.assertIn("nothing was switched", out)
+        self.assertEqual(self._current(), old)
+        self.assertEqual(self._restarts(), [])
+
+    def test_failed_migration_switches_nothing(self):
+        old = self._current()
+        self._push_commit(app_file="x\n")
+        env = {"DEPLOY_MIGRATE_CMD": str(self.failing_migrate)}
+        code, out = self._deploy(**env)
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("Database migration failed", out)
         self.assertIn("nothing was switched", out)
         self.assertEqual(self._current(), old)
         self.assertEqual(self._restarts(), [])

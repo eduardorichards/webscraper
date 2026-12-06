@@ -508,8 +508,9 @@ only ever started by the script itself; the forced command takes no arguments). 
    alive, `run_scraper.sh` and `scripts/backfill_apply_type.py` skip with a clear message;
 2. waits for `scraper.lock` (a running cron run or backfill) to be released, then takes it itself;
 3. runs `git pull --ff-only` and installs dependencies if `requirements.txt` changed;
-4. backs up the database (see "Database backups"), then restarts `job-scraper-web` and
-   health-checks it (see "Health check and rollback");
+4. backs up the database (see "Database backups"), applies pending schema migrations (see
+   "Database migrations"), then restarts `job-scraper-web` and health-checks it (see "Health
+   check and rollback");
 5. releases the lock and removes `deploy.pending` (also when the deploy fails, so cron resumes).
 
 The worker **never forces**: it waits as long as the scraper runs. After `DEPLOY_WAIT_TIMEOUT`
@@ -604,6 +605,33 @@ healthy`, `... (the web app was not restarted)`, or `... but it is NOT healthy: 
 app`), CI fails with it, and that commit is not retried until `main` moves. The database is not
 rolled back (migrations must stay backward compatible); if it ever needs to be, restore the
 pre-deploy backup (next section).
+
+### Database migrations
+
+Schema changes are versioned (`utils/db_migrations.py`, table `schema_migrations`) and applied
+once, by the deploy: after the backup and before anything is switched or restarted it runs
+`python -m scripts.migrate --allow-heavy --assume-idle` (it holds the scraper lock, so the scraper
+is idle). A migration that fails is rolled back and stops the deploy with the live release
+untouched. `SQLiteStorage()` no longer migrates on every init; it only checks the version, and
+refuses a database that is behind the code.
+
+Because old and new code overlap during a deploy, and a rollback puts the old code back on the new
+schema, **migrations must be backward compatible**: add tables, nullable or defaulted columns and
+indexes; never drop or rename something the previous release uses (do that over two releases).
+Migrations that rewrite or scan a big table are flagged `heavy=True` and only run with
+`--allow-heavy` while the scraper is idle. The full rules are at the top of
+`utils/db_migrations.py`.
+
+```bash
+venv/bin/python -m scripts.migrate --status    # applied version and what is pending
+venv/bin/python -m scripts.migrate             # apply (what the deploy runs)
+```
+
+The views and the aggregator / company lists are rebuilt from the code and `config/*.json` at
+every run of the script. Exit codes: 0 ok, 1 failed, 2 a heavy migration is pending (or the
+scraper, a backfill or a deploy is active) and nothing was applied. `/healthz` returns the
+`schema_version`. The deploy that first ships this needs nothing special: a database without the
+`schema_migrations` table is migrated to version 1 by the first process that opens it.
 
 ### Database backups
 

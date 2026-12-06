@@ -395,7 +395,7 @@ class TestHealthz(unittest.TestCase):
         SQLiteStorage(db_file=self.db_path)
         response = self._get()
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json(), {'status': 'ok'})
+        self.assertEqual(response.get_json(), {'status': 'ok', 'schema_version': 1})
 
     def test_503_when_the_database_is_missing(self):
         with self.assertLogs(web_app.logger, 'ERROR'):
@@ -415,7 +415,9 @@ class TestHealthz(unittest.TestCase):
         conn.execute('CREATE TABLE job_posts (linkedin_job_id TEXT)')
         conn.commit()
         conn.close()
-        self.assertEqual(self._get().status_code, 200)
+        response = self._get()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['schema_version'], 0)  # Unversioned
         conn = sqlite3.connect(self.db_path)
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()

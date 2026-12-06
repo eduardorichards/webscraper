@@ -1,4 +1,6 @@
-"""Tests for the idempotent schema migrations in SQLiteStorage._ensure_db_exists."""
+"""Tests for the baseline migration on legacy databases (idempotent, lossless).
+
+The versioning itself is covered by test_db_migrations.py."""
 
 import os
 import sqlite3

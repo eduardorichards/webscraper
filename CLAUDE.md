@@ -100,9 +100,11 @@ Job Scraper/
 ├── scripts/
 │   ├── backfill_apply_type.py   # One-off apply_type backfill (fetches LinkedIn)
 │   ├── rescore_jobs.py          # Re-score stored descriptions (no fetching)
-│   └── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
+│   ├── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
+│   └── migrate.py               # Apply pending schema migrations (run by deploy.sh)
 ├── utils/
-│   ├── sqlite_storage.py        # SQLiteStorage class (schema + migrations)
+│   ├── sqlite_storage.py        # SQLiteStorage class (queries, views, list syncs)
+│   ├── db_migrations.py         # Versioned schema migrations (baseline + rules)
 │   ├── aggregators.py           # load_aggregators() for config/aggregators.json
 │   ├── companies.py             # load_companies() for config/companies.json
 │   ├── job_keys.py              # Job keys per source, source_of(), job_url_for()
@@ -116,6 +118,8 @@ Job Scraper/
     ├── test_scraper.py          # Unit tests
     ├── test_sqlite_storage.py   # Storage tests
     ├── test_migrations.py       # Schema migration idempotency
+    ├── test_db_migrations.py    # schema_migrations: run once, heavy flag, behind/ahead, rollback
+    ├── test_migrate_script.py   # scripts/migrate.py: exit codes, scraper lock, --status
     ├── test_search_runs.py      # search_runs tracking (HTTP mocked)
     ├── test_search_templates.py # SEARCH_TEMPLATES structure (AR/LATAM pairs, levels, no OR)
     ├── test_keyword_settings.py # Weight keys match keywords; no case-insensitive duplicates
@@ -174,8 +178,9 @@ Job Scraper/
 ### Storage
 - **`SQLiteStorage`**: Primary storage (`search_runs`, `job_searches`, `job_posts`,
   `blacklisted_companies`, `aggregator_companies`, `applications`, `companies`,
-  `schedule_runs`, `job_reviews`); creates and migrates the schema and syncs the aggregator and
-  company lists on init
+  `schedule_runs`, `job_reviews`); init only checks the schema version (a database with no
+  `schema_migrations` table is migrated on the spot); `migrate()` applies the pending migrations
+  and refreshes the views and the aggregator / company lists (run by the deploy)
 
 ### ATS sources (`scraper/sources/`)
 - **`AtsJob`**: normalized posting (key, source, slug, company, title, locations,
@@ -293,7 +298,7 @@ twice, `"<Group> AR"` (location Argentina, `remote` False) and `"<Group> LATAM"`
 ### ATS sources (`config/companies.json`)
 - Entries: `name` (stored as `job_searches.company`, so blacklist/aggregator matching uses
   it), `ats` (`greenhouse` / `lever` / `ashby`), `slug`, optional `priority`,
-  `hires_in_ar`, `notes`, `active` (default true). Synced into `companies` on every init.
+  `hires_in_ar`, `notes`, `active` (default true). Synced into `companies` by `migrate()` (the deploy, or `python -m scripts.migrate` after editing the file locally).
 - APIs (public, no auth; User-Agent `ats_client.USER_AGENT`):
   - Greenhouse `https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true`:
     `content` is HTML-escaped HTML; posted = `first_published`, else `updated_at`;
@@ -334,23 +339,42 @@ WEIGHTED_KEYWORDS = {...} # keyword weights for scoring
 
 ## Database Schema
 
-Defined in `SQLiteStorage._ensure_db_exists()` (`utils/sqlite_storage.py`), which runs on
-every `SQLiteStorage()` init inside one `BEGIN IMMEDIATE` transaction. Tables are
-`CREATE TABLE IF NOT EXISTS`; views are dropped and recreated each time. `job_searches` and
-`job_posts` are joined by `linkedin_job_id` (no foreign key).
+Versioned migrations (`utils/db_migrations.py`, table `schema_migrations`); the deploy applies
+them (`python -m scripts.migrate`), `SQLiteStorage()` does not. Tables are `CREATE TABLE IF NOT
+EXISTS`. `job_searches` and `job_posts` are joined by `linkedin_job_id` (no foreign key).
 
 ### Migrations
-Schema changes must be idempotent and lossless, added to `_create_schema()`:
-- New columns: `_add_column_if_missing(cursor, table, column, definition)` (checks
-  `PRAGMA table_info`, then `ALTER TABLE ... ADD COLUMN`; returns `True` if it added the column).
-  Existing rows get NULL; don't backfill with made-up values.
-- One-time data fixes: run them only inside `if self._add_column_if_missing(...):` for the column
-  they introduce, so they never re-run on rows written later.
-- Covered by `tests/test_migrations.py` (legacy DB → migrate twice → same data).
+`MIGRATIONS` in `utils/db_migrations.py` is an append-only list of `Migration(version, name,
+apply, heavy)`, versions 1..N without gaps (checked at import). Version 1 is the `baseline`: every
+table, the columns added since the first release and the indexes, idempotent, so it takes a
+database of any age (or an empty one) to version 1 without losing data. A migration runs once: its
+row in `schema_migrations(version, name, applied_at, heavy)` is written in the same `BEGIN
+IMMEDIATE` transaction that applies it; a failing one is rolled back and not recorded.
 
-- Aggregator list: `_sync_aggregators()` runs on every init, after the migrations; it
-  inserts/updates/deletes `aggregator_companies` rows to match `config/aggregators.json`
-  (`SQLiteStorage(aggregators_file=...)` overrides the path, used by tests).
+Rules for a new migration (append it, never edit or reorder a released one):
+- **Backward compatible**: old and new code overlap during a deploy (the old web app runs until
+  the restart) and a rollback puts the old code back on the new schema. Add tables, nullable /
+  defaulted columns and indexes; never drop, rename or change the meaning of something the
+  previous release uses (do it in two releases). `SQLiteStorage()` accepts a database that is
+  *ahead* of the code, and refuses one that is *behind* (`SchemaOutdated`).
+- Idempotent and lossless: `add_column_if_missing(cursor, table, column, definition)` (returns
+  `True` if it added the column; existing rows get NULL, don't backfill with made-up values).
+  One-time data fixes go inside the migration that adds their column, under `if
+  add_column_if_missing(...):`.
+- **`heavy=True`** for anything that rewrites or scans a big table (~100k jobs, ~800 MB) or holds
+  the write lock for more than a moment. Heavy migrations are never applied implicitly: they need
+  `--allow-heavy`, and the scraper idle (deploy.sh holds the scraper lock and passes
+  `--assume-idle`; by hand, the script takes the lock itself and refuses while a scraper,
+  backfill or deploy is active).
+- The views, `_sync_aggregators()` and `_sync_companies()` are not migrations: `migrate()` redoes
+  them every time from the code and the JSON files (`SQLiteStorage(aggregators_file=...)`
+  overrides the path, used by tests). Tests that rewrite those files call `storage.migrate()`.
+
+Running them: `python -m scripts.migrate` (`--status` to look, exit 0 ok / 1 failed / 2 heavy
+blocked). The deploy runs it after the backup and before the switch / restart, so a failed
+migration stops the deploy with nothing changed. `SQLiteStorage(ensure_schema=False)` opens a
+database as it is (used by the script). Covered by `tests/test_db_migrations.py`,
+`tests/test_migrate_script.py` and `tests/test_migrations.py` (legacy DB → same data).
 
 ### search_runs table
 One row per search template execution in `main.multiple_search()`.
@@ -878,8 +902,8 @@ Every push to `main` runs `.github/workflows/ci.yml`:
    - A detached worker writes `LOG_DIR/deploy.pending` (`<pid> <timestamp>`), waits for
      `scraper.lock` to be released (runs can last hours; a backfill ~18 h), takes it, then does
      `git pull --ff-only`, `venv/bin/pip install -r requirements.txt` only if it changed,
-     the DB backup (below), `sudo -n systemctl restart job-scraper-web` and the health check (`http://localhost:$PORT/`,
-     `PORT` from `.env`, default 5000). It always releases the lock and `deploy.pending`.
+     the DB backup and migrations (below), `sudo -n systemctl restart job-scraper-web` and the
+     health check (`PORT` from `.env`, default 5000). It always releases the lock and `deploy.pending`.
    - Health check: `GET /healthz` then `GET /` on `localhost:$PORT`, both must be 200, up to
      `DEPLOY_HEALTH_RETRIES` (10) tries 2 s apart, per-request limits `DEPLOY_HEALTH_TIMEOUT`
      (30 s) and `DEPLOY_HEALTH_PAGE_TIMEOUT` (60 s; `/` takes seconds). `/healthz`
@@ -902,6 +926,10 @@ Every push to `main` runs `.github/workflows/ci.yml`:
      fast-forwarded after each success: that is how `deploy.sh` updates itself. By hand on the
      server: `./deploy.sh --bootstrap` (first release), `./deploy.sh --rollback`. Migration steps
      are in the README ("Release directories"). `live_commit()` = `current/.commit` in this mode.
+   - Migrations: `python -m scripts.migrate --allow-heavy --assume-idle` right after the backup
+     and before the switch (releases mode, run from the new release) or the restart (in place).
+     Failure → deploy stopped, nothing switched / code rolled back; a migration that did apply
+     stays (backward compatible by rule). `/healthz` reports `schema_version`.
    - Backup: `python -m scripts.backup_db` runs after the pull and before the restart, with the
      lock held. SQLite backup API (consistent while the DB is in use; includes the WAL; never
      `cp` the live DB), one standalone `BACKUP_DIR/jobs_master-<UTC>.db` checked with
