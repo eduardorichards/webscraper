@@ -42,7 +42,9 @@ cron via `run_scraper.sh --source ats` (see "Cron").
 | `FLASK_DEBUG` | `false` | Flask debug mode; refused unless `HOST` is `127.0.0.1`, `localhost` or `::1` |
 | `DEFAULT_PER_PAGE` | `50` | Default page size; one of 25, 50, 100, 200 |
 | `DB_PATH` | `data/database/jobs_master.db` | SQLite database file |
-| `LOG_DIR` | `data/logs` | Directory for `scraper.log`, `cron.log`, `scraper.lock` |
+| `LOG_DIR` | `data/logs` | Directory for `scraper.log`, `cron.log`, `scraper.lock`, `deploy.*` |
+| `BACKUP_DIR` | `data/backups` | Pre-deploy database backups (`scripts/backup_db.py`) |
+| `BACKUP_KEEP` | `5` | Backups to keep (≥ 1); older ones are deleted after a new backup |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
 | `SCRAPE_MIN_DELAY` / `SCRAPE_MAX_DELAY` | `2` / `4` | Random delay (s) between job detail requests |
 | `BATCH_SIZE` | `50` | Detail requests per batch before pausing |
@@ -97,7 +99,8 @@ Job Scraper/
 │       └── ats_collector.py     # collect_ats(): runs, location filter, store + score
 ├── scripts/
 │   ├── backfill_apply_type.py   # One-off apply_type backfill (fetches LinkedIn)
-│   └── rescore_jobs.py          # Re-score stored descriptions (no fetching)
+│   ├── rescore_jobs.py          # Re-score stored descriptions (no fetching)
+│   └── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
 ├── utils/
 │   ├── sqlite_storage.py        # SQLiteStorage class (schema + migrations)
 │   ├── aggregators.py           # load_aggregators() for config/aggregators.json
@@ -141,6 +144,7 @@ Job Scraper/
     ├── test_run_scraper.py      # Cron wrapper: argument forwarding, log lines, shared lock,
     │                            # skip while a deploy is pending
     ├── test_deploy.py           # deploy.sh: queue, wait for the lock, status codes, failures
+    ├── test_backup_db.py        # Backup content (incl. WAL), rotation, low disk, failures
     └── test_env.py              # config/env.py tests
 ```
 
@@ -871,8 +875,14 @@ Every push to `main` runs `.github/workflows/ci.yml`:
    - A detached worker writes `LOG_DIR/deploy.pending` (`<pid> <timestamp>`), waits for
      `scraper.lock` to be released (runs can last hours; a backfill ~18 h), takes it, then does
      `git pull --ff-only`, `venv/bin/pip install -r requirements.txt` only if it changed,
-     `sudo -n systemctl restart job-scraper-web` and the health check (`http://localhost:$PORT/`,
+     the DB backup (below), `sudo -n systemctl restart job-scraper-web` and the health check (`http://localhost:$PORT/`,
      `PORT` from `.env`, default 5000). It always releases the lock and `deploy.pending`.
+   - Backup: `python -m scripts.backup_db` runs after the pull and before the restart, with the
+     lock held. SQLite backup API (consistent while the DB is in use; includes the WAL; never
+     `cp` the live DB), one standalone `BACKUP_DIR/jobs_master-<UTC>.db` checked with
+     `quick_check`, newest `BACKUP_KEEP` kept. Skipped (exit 0) when free space is below
+     1.2 × (DB + WAL) + 50 MiB or there is no DB yet; any other error exits 1 and stops the
+     deploy before the restart. Restore steps are in the README ("Database backups").
    - While `deploy.pending` names a live worker, `run_scraper.sh` and the backfill skip.
      A stale file (dead PID) is removed.
    - It never forces: after `DEPLOY_WAIT_TIMEOUT` (default 36 h) it only notifies (log line for

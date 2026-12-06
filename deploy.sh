@@ -12,7 +12,8 @@
 #     not retried until main moves (or the state file is removed).
 #   - Otherwise it queues the deploy: a detached worker (`deploy.sh --worker`,
 #     started by this script only) waits for the scraper to finish, takes
-#     scraper.lock so no run starts meanwhile, and deploys. While the worker
+#     scraper.lock so no run starts meanwhile, backs up the database
+#     (scripts/backup_db.py) and deploys. While the worker
 #     waits, deploy.pending makes run_scraper.sh and the backfill skip.
 #
 # The worker never forces: it waits as long as it takes. After
@@ -34,6 +35,7 @@ HEALTH_INTERVAL="${DEPLOY_HEALTH_INTERVAL:-2}"
 WAIT_POLL="${DEPLOY_WAIT_POLL:-30}"          # seconds between scraper lock checks
 WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-129600}" # 36 h: longer than a backfill (~18 h)
 SYSTEMCTL="${DEPLOY_SYSTEMCTL:-sudo -n systemctl}"  # -n: fail instead of prompting
+BACKUP_CMD="${DEPLOY_BACKUP_CMD:-venv/bin/python -m scripts.backup_db}"
 
 SCRIPT_PATH=""
 LOG_DIR=""
@@ -239,7 +241,17 @@ deploy_release() {
         venv/bin/pip install -r requirements.txt || return 1
     fi
 
-    # SYSTEMCTL is meant to word-split ("sudo -n systemctl")
+    # Consistent copy of the database (SQLite backup API) with the scraper idle:
+    # we hold scraper.lock. It skips (exit 0) when the disk is low; a failed
+    # backup stops the deploy before anything restarts.
+    echo "Backing up the database"
+    # BACKUP_CMD and SYSTEMCTL are meant to word-split
+    # shellcheck disable=SC2086
+    if ! $BACKUP_CMD; then
+        echo "Database backup failed; not restarting the web app" >&2
+        return 1
+    fi
+
     # shellcheck disable=SC2086
     $SYSTEMCTL restart "$SERVICE" || return 1
 

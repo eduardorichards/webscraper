@@ -23,6 +23,8 @@ class TestDefaults(unittest.TestCase):
             "DEFAULT_PER_PAGE": 50,
             "DB_PATH": PROJECT_ROOT / "data" / "database" / "jobs_master.db",
             "LOG_DIR": PROJECT_ROOT / "data" / "logs",
+            "BACKUP_DIR": PROJECT_ROOT / "data" / "backups",
+            "BACKUP_KEEP": 5,
             "LOG_LEVEL": "INFO",
             "SCRAPE_MIN_DELAY": 2,
             "SCRAPE_MAX_DELAY": 4,
@@ -76,6 +78,12 @@ class TestOverrides(unittest.TestCase):
         settings = load_settings({"DB_PATH": "/srv/jobs.db", "LOG_DIR": "/var/log/js"})
         self.assertEqual(settings["DB_PATH"], Path("/srv/jobs.db"))
         self.assertEqual(settings["LOG_DIR"], Path("/var/log/js"))
+
+    def test_backup_settings(self):
+        settings = load_settings({"BACKUP_DIR": "/srv/backups", "BACKUP_KEEP": "3"})
+        self.assertEqual(settings["BACKUP_DIR"], Path("/srv/backups"))
+        self.assertEqual(settings["BACKUP_KEEP"], 3)
+        self.assertEqual(load_settings({"BACKUP_DIR": "bk"})["BACKUP_DIR"], PROJECT_ROOT / "bk")
 
     def test_log_level_is_case_insensitive(self):
         self.assertEqual(load_settings({"LOG_LEVEL": "debug"})["LOG_LEVEL"], "DEBUG")
@@ -137,6 +145,9 @@ class TestInvalidValues(unittest.TestCase):
 
     def test_zero_batch_size(self):
         self.assertConfigError({"BATCH_SIZE": "0"}, "BATCH_SIZE", ">= 1")
+
+    def test_zero_backup_keep(self):
+        self.assertConfigError({"BACKUP_KEEP": "0"}, "BACKUP_KEEP", ">= 1")
 
     def test_max_pages_out_of_range(self):
         self.assertConfigError({"SEARCH_MAX_PAGES": "0"}, "SEARCH_MAX_PAGES", ">= 1")
