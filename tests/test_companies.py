@@ -68,7 +68,9 @@ class TestCompaniesSync(unittest.TestCase):
 
     def _open(self):
         with redirect_stdout(StringIO()):
-            return SQLiteStorage(db_file=self.db_path, companies_file=self.file)
+            storage = SQLiteStorage(db_file=self.db_path, companies_file=self.file)
+            storage.migrate()  # The lists are synced by migrate() (the deploy), not by init
+        return storage
 
     def _rows(self):
         conn = sqlite3.connect(self.db_path)

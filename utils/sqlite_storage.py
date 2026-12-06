@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from config.env import DB_PATH
 from config.settings import TARGET_SENIORITY_LEVELS
+from utils import db_migrations
 from utils.aggregators import load_aggregators
 from utils.companies import load_companies
 from utils.job_keys import LINKEDIN, LINKEDIN_JOB_BASE_URL, LINKEDIN_KEY_SQL, SOURCES  # noqa: F401
@@ -13,7 +14,8 @@ from utils.time_utils import utc_now_iso
 
 
 class SQLiteStorage:
-    def __init__(self, db_file=None, aggregators_file=None, companies_file=None):
+    def __init__(self, db_file=None, aggregators_file=None, companies_file=None,
+                 ensure_schema=True):
         if db_file is None:
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)
             db_file = DB_PATH
@@ -23,235 +25,62 @@ class SQLiteStorage:
         self.aggregators_file = aggregators_file
         # None = config/companies.json
         self.companies_file = companies_file
-        self._ensure_db_exists()
+        if ensure_schema:  # scripts/migrate.py opens the database as it is
+            self._ensure_schema_ready()
 
-    def _ensure_db_exists(self):
-        """Create tables if missing and apply idempotent schema migrations.
+    def _ensure_schema_ready(self):
+        """Check the schema version; don't migrate an up-to-date database.
 
-        Everything runs in one IMMEDIATE transaction: concurrent inits (cron
-        scraper + web app) are serialized, and a failure leaves the DB untouched.
+        Version 0 (no schema_migrations table: a new database, or one from
+        before versioning) is migrated here, which is what a first run and the
+        tests need. A versioned database that is behind this code was not
+        migrated by the deploy and is refused instead of changed on the fly; a
+        newer one is fine (migrations are backward compatible, see
+        utils/db_migrations.py).
         """
+        version = db_migrations.current_version(self.db_file)
+        if version == 0:
+            self.migrate()
+        elif version < db_migrations.REQUIRED_VERSION:
+            raise db_migrations.SchemaOutdated(
+                f"{self.db_file} is at schema version {version}, this code needs "
+                f"{db_migrations.REQUIRED_VERSION}: run `python -m scripts.migrate`")
+
+    def migrate(self, allow_heavy=False, migrations=None):
+        """Apply the pending migrations, then refresh the views and sync the
+        aggregator / company lists (these three come from the code and the
+        JSON files, so they are redone every time this runs, not versioned).
+
+        Run by the deploy (scripts/migrate.py) and for a version-0 database.
+        Returns the versions applied. Heavy migrations need allow_heavy=True
+        and the scraper idle.
+        """
+        self.db_file.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_file, isolation_level=None)
         cursor = conn.cursor()
         try:
+            applied = db_migrations.run_migrations(conn, migrations, allow_heavy)
             cursor.execute("BEGIN IMMEDIATE")
-            self._create_schema(cursor)
-            cursor.execute("COMMIT")
-        except Exception:
-            cursor.execute("ROLLBACK")
-            raise
+            try:
+                self._refresh_views(cursor)
+                self._sync_aggregators(cursor)
+                self._sync_companies(cursor)
+                cursor.execute("COMMIT")
+            except Exception:
+                cursor.execute("ROLLBACK")
+                raise
         finally:
             conn.close()
-        print(f"✅ SQLite database ready at: {self.db_file}")
+        if applied:
+            print(f"✅ SQLite database migrated to version {max(applied)}: {self.db_file}")
+        return applied
 
-    @staticmethod
-    def _add_column_if_missing(cursor, table, column, definition):
-        """Add a column unless it exists. Returns True if it was added."""
-        cursor.execute(f"PRAGMA table_info({table})")
-        if column in {row[1] for row in cursor.fetchall()}:
-            return False
-        cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-        return True
+    def schema_version(self):
+        """Highest applied migration (0 if none)."""
+        return db_migrations.current_version(self.db_file)
 
-    def _create_schema(self, cursor):
-        """Create tables, indexes and views; migrate older databases in place."""
-        # Table 1: Search results (linkedin_job_id is NOT unique)
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS job_searches (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            linkedin_job_id TEXT,
-            title TEXT,
-            company TEXT,
-            location TEXT,
-            company_url TEXT,
-            search_keywords TEXT,
-            search_location TEXT,
-            search_experience TEXT,
-            search_remote TEXT
-        )
-        """)
-
-        # Table 2: Job post details (linkedin_job_id IS unique)
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS job_posts (
-            linkedin_job_id TEXT UNIQUE NOT NULL,
-            description TEXT,
-            applicant_count INTEGER,
-            date_time TIMESTAMP,
-            total_matches INTEGER,
-            weighted_score REAL,
-            matched_keywords TEXT,
-            match_percentage REAL,
-            employment_type TEXT,
-            job_function TEXT,
-            seniority_level TEXT,
-            industries TEXT
-        )
-        """)
-
-        # Table 3: Blacklisted companies
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS blacklisted_companies (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            company TEXT UNIQUE NOT NULL,
-            added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
-
-        # Table 4: One row per search template execution
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS search_runs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            template_name TEXT,
-            keywords TEXT,
-            location TEXT,
-            started_at TEXT,
-            finished_at TEXT,
-            jobs_found INTEGER,
-            new_jobs INTEGER,
-            status TEXT CHECK (status IN ('ok', 'error')),
-            error TEXT
-        )
-        """)
-
-        # Table 5: Aggregator / job-board companies, synced from
-        # config/aggregators.json below. Separate from the manual blacklist.
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS aggregator_companies (
-            company TEXT PRIMARY KEY,
-            category TEXT NOT NULL,
-            reason TEXT
-        )
-        """)
-
-        # Table 6: Jobs I applied to (one row per linkedin_job_id)
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS applications (
-            linkedin_job_id TEXT PRIMARY KEY,
-            applied_on TEXT NOT NULL,
-            notes TEXT,
-            created_at TEXT,
-            updated_at TEXT
-        )
-        """)
-
-        # Table 7: Companies whose ATS job boards are read (main.py --source
-        # ats), synced from config/companies.json below. last_checked_at /
-        # last_job_count are written by the collector, never by the sync.
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS companies (
-            name TEXT PRIMARY KEY,
-            ats TEXT NOT NULL,
-            slug TEXT NOT NULL,
-            priority TEXT,
-            hires_in_ar TEXT,
-            notes TEXT,
-            active INTEGER DEFAULT 1,
-            last_checked_at TEXT,
-            last_job_count INTEGER
-        )
-        """)
-
-        # Table 8: One row per execution of a scheduled application run
-        # (the Claude "apply" schedule). window_from is the checkpoint the run
-        # started from: started_at of the last completed run of the same name.
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS schedule_runs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            started_at TEXT NOT NULL,
-            window_from TEXT,
-            finished_at TEXT,
-            status TEXT NOT NULL DEFAULT 'running'
-                CHECK (status IN ('running', 'completed', 'interrupted', 'failed')),
-            summary TEXT
-        )
-        """)
-
-        # Table 9: Latest review outcome per job (one row per job key), so a
-        # later run doesn't open the same posting again. Jobs with status
-        # 'partial' / 'unprocessed' are retried (see REVIEW_RETRY_STATUSES).
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS job_reviews (
-            linkedin_job_id TEXT PRIMARY KEY,
-            status TEXT NOT NULL
-                CHECK (status IN ('ready', 'partial', 'skipped', 'blocked', 'unprocessed')),
-            reason TEXT,
-            run_id INTEGER REFERENCES schedule_runs(id),
-            reviewed_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """)
-
-        # Migrations: columns added after the first release. Existing rows
-        # keep NULL (ADD COLUMN does not rewrite the table).
-        self._add_column_if_missing(cursor, 'job_searches', 'scraped_at', 'TEXT')
-        self._add_column_if_missing(
-            cursor, 'job_searches', 'search_run_id',
-            'INTEGER REFERENCES search_runs(id)')
-        self._add_column_if_missing(cursor, 'job_posts', 'scraped_at', 'TEXT')
-        if self._add_column_if_missing(
-                cursor, 'job_posts', 'applicant_count_qualifier', 'TEXT'):
-            # One-time data fix, run only when the column is first added: the
-            # old parser stored "Over 200 applicants" as 201. Running it on
-            # every init would also rewrite genuine exact counts of 201.
-            cursor.execute("""
-            UPDATE job_posts
-            SET applicant_count = 200, applicant_count_qualifier = 'over'
-            WHERE applicant_count = 201 AND applicant_count_qualifier IS NULL
-            """)
-        # 'easy_apply' | 'external' | NULL (unknown); apply_url only for external
-        self._add_column_if_missing(cursor, 'job_posts', 'apply_type', 'TEXT')
-        self._add_column_if_missing(cursor, 'job_posts', 'apply_url', 'TEXT')
-        # Hash of the keyword config that produced the score; NULL = unknown
-        # (scored before versioning) or nothing scored (failed/closed fetch)
-        self._add_column_if_missing(cursor, 'job_posts', 'scoring_version', 'TEXT')
-        # Result pages fetched; 1 if the run stopped at SEARCH_MAX_PAGES with
-        # more results left. NULL on runs before pagination.
-        self._add_column_if_missing(cursor, 'search_runs', 'pages_fetched', 'INTEGER')
-        self._add_column_if_missing(cursor, 'search_runs', 'hit_page_limit', 'INTEGER')
-        # Job source: NULL = LinkedIn, else 'greenhouse' / 'lever' / 'ashby'
-        # (see utils/job_keys.py). job_url: posting URL for non-LinkedIn jobs.
-        self._add_column_if_missing(cursor, 'job_searches', 'source', 'TEXT')
-        self._add_column_if_missing(cursor, 'job_searches', 'job_url', 'TEXT')
-        # Posting date given by the source (ATS boards); NULL for LinkedIn,
-        # whose date_time is close to the posting time already
-        self._add_column_if_missing(cursor, 'job_posts', 'posted_at', 'TEXT')
-
-        self._sync_aggregators(cursor)
-        self._sync_companies(cursor)
-
-        # Indexes
-        cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_job_searches_run
-        ON job_searches(search_run_id)
-        """)
-        cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_job_searches_linkedin_id
-        ON job_searches(linkedin_job_id)
-        """)
-        cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_job_posts_score
-        ON job_posts(weighted_score DESC)
-        """)
-        cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_job_posts_datetime
-        ON job_posts(date_time DESC)
-        """)
-        # Makes get_employment_types() an index-only scan
-        cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_job_posts_employment_type
-        ON job_posts(employment_type)
-        """)
-        cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_schedule_runs_name_started
-        ON schedule_runs(name, started_at)
-        """)
-        cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_job_reviews_run
-        ON job_reviews(run_id)
-        """)
-
+    def _refresh_views(self, cursor):
+        """Recreate the summary views (repeatable: run by migrate())."""
         # View: combined job data for display. date_time is the source's
         # posting date when known (ATS jobs), else when the job was analyzed.
         cursor.execute("DROP VIEW IF EXISTS job_summary")
@@ -886,12 +715,14 @@ class SQLiteStorage:
     @staticmethod
     def ping(db_file):
         """Cheap read-only check for health probes: the database opens and its
-        main table is readable. Doesn't run migrations or take a write lock
-        (unlike SQLiteStorage(), whose init does both). Raises sqlite3.Error."""
+        main table is readable. Returns the schema version (0 if unversioned).
+        Doesn't migrate or take a write lock (unlike SQLiteStorage() on an
+        unversioned database). Raises sqlite3.Error."""
         uri = Path(db_file).resolve().as_uri() + "?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=5)
         try:
             conn.execute("SELECT 1 FROM job_posts LIMIT 1").fetchall()
+            return db_migrations.applied_version(conn)
         finally:
             conn.close()
 

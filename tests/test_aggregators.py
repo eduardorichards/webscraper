@@ -69,7 +69,9 @@ class _TempDbTest(unittest.TestCase):
     def _open(self, companies):
         _write_file(self.agg_path, companies)
         with redirect_stdout(StringIO()):
-            return SQLiteStorage(db_file=self.db_path, aggregators_file=self.agg_path)
+            storage = SQLiteStorage(db_file=self.db_path, aggregators_file=self.agg_path)
+            storage.migrate()  # The lists are synced by migrate() (the deploy), not by init
+        return storage
 
     def _rows(self):
         conn = sqlite3.connect(self.db_path)

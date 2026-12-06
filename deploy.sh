@@ -13,7 +13,8 @@
 #   - Otherwise it queues the deploy: a detached worker (`deploy.sh --worker`,
 #     started by this script only) waits for the scraper to finish, takes
 #     scraper.lock so no run starts meanwhile, backs up the database
-#     (scripts/backup_db.py), deploys, and checks /healthz and /. If anything
+#     (scripts/backup_db.py), applies pending schema migrations
+#     (scripts/migrate.py), deploys, and checks /healthz and /. If anything
 #     fails after the pull, it puts the previous commit back (and its
 #     dependencies) and restarts the web app if it had been restarted. While the worker
 #     waits, deploy.pending makes run_scraper.sh and the backfill skip.
@@ -41,6 +42,8 @@ WAIT_POLL="${DEPLOY_WAIT_POLL:-30}"          # seconds between scraper lock chec
 WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-129600}" # 36 h: longer than a backfill (~18 h)
 SYSTEMCTL="${DEPLOY_SYSTEMCTL:-sudo -n systemctl}"  # -n: fail instead of prompting
 BACKUP_CMD="${DEPLOY_BACKUP_CMD:-venv/bin/python -m scripts.backup_db}"
+# We hold scraper.lock here, so heavy migrations may run (--assume-idle)
+MIGRATE_CMD="${DEPLOY_MIGRATE_CMD:-venv/bin/python -m scripts.migrate --allow-heavy --assume-idle}"
 PYTHON="${DEPLOY_PYTHON:-python3}"            # builds the virtualenvs (server: 3.8)
 KEEP_RELEASES="${DEPLOY_KEEP_RELEASES:-5}"
 
@@ -294,6 +297,16 @@ apply_release() {
         return 1
     fi
 
+    # Pending schema migrations (backward compatible by rule, so the code that
+    # is still running keeps working), after the backup and before the restart
+    echo "Applying database migrations"
+    # MIGRATE_CMD is meant to word-split
+    # shellcheck disable=SC2086
+    if ! $MIGRATE_CMD; then
+        echo "Database migration failed; not restarting the web app" >&2
+        return 1
+    fi
+
     RESTARTED=1  # Even a failing restart may have stopped the service
     restart_service || return 1
 
@@ -530,6 +543,18 @@ deploy_release_releases() {
     # shellcheck disable=SC2086
     if ! (cd "$new_dir" && $BACKUP_CMD); then
         echo "Database backup failed; nothing was switched" >&2
+        ROLLBACK_NOTE="nothing was switched"
+        return 1
+    fi
+
+    # Pending schema migrations, run by the new release's code and venv.
+    # Backward compatible by rule: the live release keeps working on them, and
+    # so does the previous one if we roll back.
+    echo "Applying database migrations"
+    # MIGRATE_CMD is meant to word-split
+    # shellcheck disable=SC2086
+    if ! (cd "$new_dir" && $MIGRATE_CMD); then
+        echo "Database migration failed; nothing was switched" >&2
         ROLLBACK_NOTE="nothing was switched"
         return 1
     fi

@@ -182,11 +182,11 @@ def _active_filter_chips(query_args, defaults):
 def healthz():
     """Liveness + database check for deploy.sh (no filters, no pagination)."""
     try:
-        SQLiteStorage.ping(env.DB_PATH)
+        version = SQLiteStorage.ping(env.DB_PATH)
     except sqlite3.Error:
         logger.exception("Health check: database unavailable")
         return jsonify({"status": "error", "error": "database unavailable"}), 503
-    return jsonify({"status": "ok"})
+    return jsonify({"status": "ok", "schema_version": version})
 
 
 @app.route("/")
