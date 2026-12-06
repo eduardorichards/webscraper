@@ -143,7 +143,8 @@ Job Scraper/
     │                            # Greenhouse / Lever / Ashby board responses (*.json)
     ├── test_run_scraper.py      # Cron wrapper: argument forwarding, log lines, shared lock,
     │                            # skip while a deploy is pending
-    ├── test_deploy.py           # deploy.sh: queue, wait for the lock, status codes, failures
+    ├── test_deploy.py           # deploy.sh: queue, wait for the lock, status codes, health check,
+    │                            # rollback
     ├── test_backup_db.py        # Backup content (incl. WAL), rotation, low disk, failures
     └── test_env.py              # config/env.py tests
 ```
@@ -679,6 +680,8 @@ Exception: `applications.applied_on` is a plain `YYYY-MM-DD` local date.
   Response: `params` (effective), `total` (before limit), `count`, `jobs` (fields in
   `SHORTLIST_FIELDS`, `matched_keywords` as a list, plus `source` and `job_url`
   (`job_url_for()`: `https://www.linkedin.com/jobs/view/<id>/` or the stored ATS URL)).
+- `GET /healthz`: `{"status": "ok"}` (200) or 503 when the database can't be read; used by
+  `deploy.sh`. Read-only probe (`SQLiteStorage.ping()`), no migrations.
 - "View" links and the Source column use `job_link()` / `source_label()` (template globals).
 - Styling: Pico CSS, no `data-theme` (follows the OS light/dark setting). Use Pico variables
   (`--pico-*`) for every color, never hex/rgb (`test_no_light_theme_or_hardcoded_colors`).
@@ -877,6 +880,16 @@ Every push to `main` runs `.github/workflows/ci.yml`:
      `git pull --ff-only`, `venv/bin/pip install -r requirements.txt` only if it changed,
      the DB backup (below), `sudo -n systemctl restart job-scraper-web` and the health check (`http://localhost:$PORT/`,
      `PORT` from `.env`, default 5000). It always releases the lock and `deploy.pending`.
+   - Health check: `GET /healthz` then `GET /` on `localhost:$PORT`, both must be 200, up to
+     `DEPLOY_HEALTH_RETRIES` (10) tries 2 s apart, per-request limits `DEPLOY_HEALTH_TIMEOUT`
+     (30 s) and `DEPLOY_HEALTH_PAGE_TIMEOUT` (60 s; `/` takes seconds). `/healthz`
+     (`SQLiteStorage.ping()`) opens the DB read-only and reads `job_posts`: no migrations, no write
+     lock, never build `SQLiteStorage()` in a probe.
+   - Rollback: any failure after the pull (deps, backup, restart, health) → `git reset --hard`
+     to the previous commit, previous dependencies reinstalled if `requirements.txt` differed,
+     and, if the app had been restarted, restart + health check again. State `failed` with the
+     outcome in its message; not retried until `main` moves. The DB is not rolled back
+     (restore the backup by hand); keep migrations backward compatible.
    - Backup: `python -m scripts.backup_db` runs after the pull and before the restart, with the
      lock held. SQLite backup API (consistent while the DB is in use; includes the WAL; never
      `cp` the live DB), one standalone `BACKUP_DIR/jobs_master-<UTC>.db` checked with

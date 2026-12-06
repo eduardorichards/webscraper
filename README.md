@@ -509,13 +509,14 @@ only ever started by the script itself; the forced command takes no arguments). 
 2. waits for `scraper.lock` (a running cron run or backfill) to be released, then takes it itself;
 3. runs `git pull --ff-only` and installs dependencies if `requirements.txt` changed;
 4. backs up the database (see "Database backups"), then restarts `job-scraper-web` and
-   health-checks it;
+   health-checks it (see "Health check and rollback");
 5. releases the lock and removes `deploy.pending` (also when the deploy fails, so cron resumes).
 
 The worker **never forces**: it waits as long as the scraper runs. After `DEPLOY_WAIT_TIMEOUT`
 (default 129600 s = 36 h, longer than a backfill) it logs and notifies once, and keeps waiting.
 Optional overrides, read from the environment of the process: `DEPLOY_WAIT_TIMEOUT`,
-`DEPLOY_WAIT_POLL` (30 s), `DEPLOY_HEALTH_INTERVAL` (2 s).
+`DEPLOY_WAIT_POLL` (30 s), `DEPLOY_HEALTH_INTERVAL` (2 s), `DEPLOY_HEALTH_RETRIES` (10),
+`DEPLOY_HEALTH_TIMEOUT` (30 s, `/healthz`), `DEPLOY_HEALTH_PAGE_TIMEOUT` (60 s, `/`).
 
 State and logs are in `LOG_DIR` (default `data/logs`): `deploy.state`, `deploy.pending`,
 `deploy.worker.pid`, `deploy.log`. Useful commands on the server:
@@ -529,6 +530,26 @@ rm data/logs/deploy.state         # forget a failed deploy so the next call retr
 If the server reboots or the worker is killed while waiting, `deploy.pending` becomes stale
 (its PID is gone): cron removes it and resumes, and the next `deploy.sh` call (the next push, or
 `./deploy.sh` by hand) queues the deploy again.
+
+### Health check and rollback
+
+After the restart the worker checks, up to `DEPLOY_HEALTH_RETRIES` times (2 s apart, so the app
+can start): `GET /healthz` must answer 200 (it opens the database read-only and reads
+`job_posts`; it doesn't run migrations or take a write lock), and then `GET /` must answer 200
+(the page renders; it takes a few seconds, hence the generous per-request timeouts).
+
+If anything fails after `git pull` (dependencies, backup, restart or health check), the worker
+puts the previous release back automatically:
+
+1. `git reset --hard <previous commit>`;
+2. reinstalls the previous `requirements.txt` if it differed;
+3. if the web app had been restarted, restarts it and runs the same health check.
+
+The state becomes `failed` with a message saying what happened (`rolled back to <hash>,
+healthy`, `... (the web app was not restarted)`, or `... but it is NOT healthy: check the web
+app`), CI fails with it, and that commit is not retried until `main` moves. The database is not
+rolled back (migrations must stay backward compatible); if it ever needs to be, restore the
+pre-deploy backup (next section).
 
 ### Database backups
 
