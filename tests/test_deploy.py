@@ -69,6 +69,7 @@ class TestDeploy(unittest.TestCase):
         self.logs = root / "logs"
         self.calls = root / "systemctl_calls.txt"
         self.pip_calls = root / "pip_calls.txt"
+        self.events = root / "events.txt"  # Order of backup / restart
 
         self._git(root, "init", "--bare", str(self.origin))
         self._git(self.origin, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -85,8 +86,11 @@ class TestDeploy(unittest.TestCase):
         (self.app / ".env").write_text("PORT=%d\nLOG_DIR=%s\n" % (self.health.port, self.logs))
 
         fake_systemctl = root / "systemctl"
-        fake_systemctl.write_text('#!/bin/sh\necho "$@" >> "%s"\n' % self.calls)
+        fake_systemctl.write_text(
+            '#!/bin/sh\necho "$@" >> "%s"\necho systemctl >> "%s"\n' % (self.calls, self.events))
         fake_systemctl.chmod(0o755)
+        self.fake_backup = self._script(root / "backup_ok", 'echo backup >> "%s"' % self.events)
+        self.failing_backup = self._script(root / "backup_fail", 'echo "disk exploded" >&2\nexit 1')
         pip = self.app / "venv" / "bin" / "pip"
         pip.parent.mkdir(parents=True)
         pip.write_text('#!/bin/sh\necho "$@" >> "%s"\n' % self.pip_calls)
@@ -94,12 +98,18 @@ class TestDeploy(unittest.TestCase):
 
         self.env = dict(
             os.environ, DEPLOY_APP_DIR=str(self.app), DEPLOY_SYSTEMCTL=str(fake_systemctl),
-            DEPLOY_WAIT_POLL="0.2", DEPLOY_HEALTH_INTERVAL="0.1", **GIT_ENV)
+            DEPLOY_BACKUP_CMD=str(self.fake_backup), DEPLOY_WAIT_POLL="0.2", DEPLOY_HEALTH_INTERVAL="0.1", **GIT_ENV)
         self.addCleanup(self._kill_worker)
         self.sleepers = []
         self.addCleanup(self._kill_sleepers)
 
     # --- helpers ---
+
+    @staticmethod
+    def _script(path, body):
+        path.write_text("#!/bin/sh\n%s\n" % body)
+        path.chmod(0o755)
+        return path
 
     def _git(self, cwd, *args):
         subprocess.run(["git"] + list(args), cwd=str(cwd), env=dict(os.environ, **GIT_ENV),
@@ -199,6 +209,29 @@ class TestDeploy(unittest.TestCase):
         # Nothing left behind: cron runs can start again
         for name in ("deploy.pending", "deploy.worker.pid", "scraper.lock"):
             self.assertFalse((self.logs / name).exists(), name)
+
+    def test_backs_up_the_database_before_restarting(self):
+        self._push_commit(app_file="x\n")
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertEqual(self.events.read_text().split(), ["backup", "systemctl"])
+
+    def test_failed_backup_stops_the_deploy_before_the_restart(self):
+        self._push_commit(app_file="x\n")
+        env = {"DEPLOY_BACKUP_CMD": str(self.failing_backup)}
+        self._entry(**env)
+        code, out = self._wait_done(**env)
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("Database backup failed", out)
+        self.assertEqual(self._restarts(), [])
+        self.assertFalse((self.logs / "deploy.pending").exists())
+        self.assertFalse((self.logs / "scraper.lock").exists())
+
+    def test_no_backup_when_there_is_nothing_to_deploy(self):
+        code, _ = self._entry()
+        self.assertEqual(code, DEPLOYED)
+        self.assertFalse(self.events.exists())
 
     def test_reinstalls_dependencies_only_when_requirements_changed(self):
         self._push_commit(**{"requirements.txt": "requests\nflask\n"})

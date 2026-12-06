@@ -126,6 +126,9 @@ def load_settings(environ):
         # Storage and logging
         "DB_PATH": _path(environ, "DB_PATH", "data/database/jobs_master.db"),
         "LOG_DIR": _path(environ, "LOG_DIR", "data/logs"),
+        # Pre-deploy database backups (scripts/backup_db.py)
+        "BACKUP_DIR": _path(environ, "BACKUP_DIR", "data/backups"),
+        "BACKUP_KEEP": _int(environ, "BACKUP_KEEP", 5, min_value=1),
         "LOG_LEVEL": _choice(environ, "LOG_LEVEL", "INFO", LOG_LEVELS,
                              cast=str.upper),
         # Detail page scraping (rate limiting, ~10 min for 200 jobs)
@@ -170,6 +173,8 @@ FLASK_DEBUG = _settings["FLASK_DEBUG"]
 DEFAULT_PER_PAGE = _settings["DEFAULT_PER_PAGE"]
 DB_PATH = _settings["DB_PATH"]
 LOG_DIR = _settings["LOG_DIR"]
+BACKUP_DIR = _settings["BACKUP_DIR"]
+BACKUP_KEEP = _settings["BACKUP_KEEP"]
 LOG_LEVEL = _settings["LOG_LEVEL"]
 SCRAPE_MIN_DELAY = _settings["SCRAPE_MIN_DELAY"]
 SCRAPE_MAX_DELAY = _settings["SCRAPE_MAX_DELAY"]

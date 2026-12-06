@@ -507,9 +507,10 @@ only ever started by the script itself; the forced command takes no arguments). 
 1. writes `LOG_DIR/deploy.pending` (`<worker pid> <timestamp>`): while it exists and its PID is
    alive, `run_scraper.sh` and `scripts/backfill_apply_type.py` skip with a clear message;
 2. waits for `scraper.lock` (a running cron run or backfill) to be released, then takes it itself;
-3. runs `git pull --ff-only`, installs dependencies if `requirements.txt` changed, restarts
-   `job-scraper-web` and health-checks it;
-4. releases the lock and removes `deploy.pending` (also when the deploy fails, so cron resumes).
+3. runs `git pull --ff-only` and installs dependencies if `requirements.txt` changed;
+4. backs up the database (see "Database backups"), then restarts `job-scraper-web` and
+   health-checks it;
+5. releases the lock and removes `deploy.pending` (also when the deploy fails, so cron resumes).
 
 The worker **never forces**: it waits as long as the scraper runs. After `DEPLOY_WAIT_TIMEOUT`
 (default 129600 s = 36 h, longer than a backfill) it logs and notifies once, and keeps waiting.
@@ -528,6 +529,36 @@ rm data/logs/deploy.state         # forget a failed deploy so the next call retr
 If the server reboots or the worker is killed while waiting, `deploy.pending` becomes stale
 (its PID is gone): cron removes it and resumes, and the next `deploy.sh` call (the next push, or
 `./deploy.sh` by hand) queues the deploy again.
+
+### Database backups
+
+Each deploy first runs `python -m scripts.backup_db` (the worker holds `scraper.lock`, so no
+scraper is writing). It uses SQLite's online backup API, so the copy is consistent even while the
+web app has the database open, and it includes data still in the `-wal` file. **Never copy
+`jobs_master.db` with `cp` / `rsync` while the app runs.** A backup is a single standalone file,
+`BACKUP_DIR/jobs_master-<UTC timestamp>.db` (default `data/backups/`, mode 600), verified with
+`PRAGMA quick_check`. Only the newest `BACKUP_KEEP` (default 5) are kept, and old ones are deleted
+only after a new backup succeeded.
+
+- **Low disk space**: the backup is skipped (with a `BACKUP_SKIPPED` line in `deploy.log`) when
+  free space in `BACKUP_DIR` is below 1.2 × (database + WAL) + 50 MiB, and the deploy goes on.
+- **Backup error**: the deploy stops before restarting the service and is reported as failed.
+- Manual backup: `venv/bin/python -m scripts.backup_db [--keep N] [--dir DIR]`.
+
+Restore (only with the web app stopped and no scraper or backfill running; the DB path is
+`DB_PATH`, default `data/database/jobs_master.db`):
+
+```bash
+sudo systemctl stop job-scraper-web
+cat data/logs/scraper.lock 2>/dev/null     # must not name a live process
+ls -1 data/backups/                        # pick a backup
+cp data/backups/jobs_master-<timestamp>.db data/database/jobs_master.db
+rm -f data/database/jobs_master.db-wal data/database/jobs_master.db-shm   # stale WAL of the old file
+sudo systemctl start job-scraper-web
+```
+
+Backups live on the same disk as the database: they protect against a bad deploy or migration,
+not against losing the disk. Copy them elsewhere if you need that.
 
 ### Required secrets
 
