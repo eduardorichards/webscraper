@@ -77,18 +77,20 @@ class TestScheduleRunsStorage(ScheduleRunsTestCase):
 
     def test_checkpoint_is_start_of_last_completed_run(self):
         first = self.storage.start_schedule_run('apply')
-        self._backdate(first['id'], _ago(hours=5))
+        started = _ago(hours=5)  # Computed once: a second boundary between two calls flaked
+        self._backdate(first['id'], started)
         self.storage.finish_schedule_run(first['id'], 'completed')
         second = self.storage.start_schedule_run('apply')
-        self.assertEqual(second['window_from'], _ago(hours=5))
+        self.assertEqual(second['window_from'], started)
 
     def test_interrupted_and_failed_runs_do_not_advance_checkpoint(self):
         done = self.storage.start_schedule_run('apply')
-        self._backdate(done['id'], _ago(hours=9))
+        started = _ago(hours=9)
+        self._backdate(done['id'], started)
         self.storage.finish_schedule_run(done['id'], 'completed')
         for status in ('interrupted', 'failed'):
             run = self.storage.start_schedule_run('apply')
-            self.assertEqual(run['window_from'], _ago(hours=9))
+            self.assertEqual(run['window_from'], started)
             self.storage.finish_schedule_run(run['id'], status)
 
     def test_checkpoint_is_per_name(self):
@@ -168,10 +170,11 @@ class TestScheduleRunsApi(ScheduleRunsTestCase):
 
     def test_next_run_gets_checkpoint_and_suggested_since(self):
         first = self._post('/api/schedule-runs', {}, status=201)
-        self._backdate(first['id'], _ago(hours=5, minutes=20))
+        started = _ago(hours=5, minutes=20)
+        self._backdate(first['id'], started)
         self._post('/api/schedule-runs/%d/finish' % first['id'], {'status': 'completed'})
         second = self._post('/api/schedule-runs', {}, status=201)
-        self.assertEqual(second['window_from'], _ago(hours=5, minutes=20))
+        self.assertEqual(second['window_from'], started)
         # 5 h 20 min rounds up to 6 h, plus 1 h of margin
         self.assertEqual(second['suggested_since'], '7h')
 
