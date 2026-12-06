@@ -1,15 +1,19 @@
 #!/bin/bash
 # run_scraper.sh - Wrapper for cron execution
 # Usage: Add to crontab:
-#   0 * * * * /home/edu/job-scraper/run_scraper.sh                  (LinkedIn)
-#   45 6 * * * /home/edu/job-scraper/run_scraper.sh --source ats    (ATS boards)
+#   0 * * * * /home/edu/job-scraper/current/run_scraper.sh                  (LinkedIn)
+#   45 6 * * * /home/edu/job-scraper/current/run_scraper.sh --source ats    (ATS boards)
+# (`current` is the live release; before the move to release directories the
+# path was /home/edu/job-scraper/run_scraper.sh, which still works)
 # Arguments are passed to main.py. All runs share one lock, so a LinkedIn run
 # and an ATS run never write to the database at the same time: whichever
 # starts second skips.
 
 set -euo pipefail
 
-PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# -P: the real release directory, not the `current` symlink, so a run keeps using
+# the release it started with even if `current` is switched meanwhile
+PROJECT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 VENV_DIR="$PROJECT_DIR/venv"
 
 # Load environment config (plain KEY=value lines, see .env.example)

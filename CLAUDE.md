@@ -144,7 +144,7 @@ Job Scraper/
     ├── test_run_scraper.py      # Cron wrapper: argument forwarding, log lines, shared lock,
     │                            # skip while a deploy is pending
     ├── test_deploy.py           # deploy.sh: queue, wait for the lock, status codes, health check,
-    │                            # rollback
+    │                            # rollback; releases mode (build, switch, prune, --rollback)
     ├── test_backup_db.py        # Backup content (incl. WAL), rotation, low disk, failures
     └── test_env.py              # config/env.py tests
 ```
@@ -890,6 +890,18 @@ Every push to `main` runs `.github/workflows/ci.yml`:
      and, if the app had been restarted, restart + health check again. State `failed` with the
      outcome in its message; not retried until `main` moves. The DB is not rolled back
      (restore the backup by hand); keep migrations backward compatible.
+   - **Release directories** (only while `$APP/.releases-enabled` exists; otherwise the in-place
+     `git pull` deploy runs): `releases/<12-char hash>/` = `git archive` of a commit + symlinks
+     `data`, `.env`, `venv` (to BASE `data/` / `.env` and `venvs/<hash of requirements.txt>`, shared
+     by releases with the same file); `current` = atomic symlink (`mv -T`/`-h`) to the live release.
+     Cron (`current/run_scraper.sh`, which does `pwd -P`) and systemd (`current/...`) use it. Order:
+     build, backup from the new release (nothing switched if it fails), switch, restart, health;
+     on failure `current` goes back to the previous release. Keeps the newest
+     `DEPLOY_KEEP_RELEASES` (5) that were live plus the live one (`.deployed` sequence numbers);
+     prunes unfinished builds and unused venvs after a success. BASE stays a git checkout,
+     fast-forwarded after each success: that is how `deploy.sh` updates itself. By hand on the
+     server: `./deploy.sh --bootstrap` (first release), `./deploy.sh --rollback`. Migration steps
+     are in the README ("Release directories"). `live_commit()` = `current/.commit` in this mode.
    - Backup: `python -m scripts.backup_db` runs after the pull and before the restart, with the
      lock held. SQLite backup API (consistent while the DB is in use; includes the WAL; never
      `cp` the live DB), one standalone `BACKUP_DIR/jobs_master-<UTC>.db` checked with
@@ -915,9 +927,9 @@ If CI is unavailable, push from the local machine and run the same script on the
 # Local
 git push origin main
 
-# Server
+# Server (queues and reports like CI; in releases mode this builds the release)
 cd /home/edu/job-scraper && ./deploy.sh
-# or fully manual:
+# or fully manual, in-place mode only (no .releases-enabled):
 git pull --ff-only && venv/bin/pip install -r requirements.txt && sudo systemctl restart job-scraper-web
 ```
 
@@ -936,9 +948,10 @@ cp .env.example .env   # optional; edit to override defaults
 ```bash
 crontab -e
 # Add:
-0 * * * * /home/edu/job-scraper/run_scraper.sh
+0 * * * * /home/edu/job-scraper/current/run_scraper.sh
 # ATS boards (Greenhouse / Lever / Ashby), once a day:
-45 6 * * * /home/edu/job-scraper/run_scraper.sh --source ats
+45 6 * * * /home/edu/job-scraper/current/run_scraper.sh --source ats
+# (releases mode; before the switch the path is /home/edu/job-scraper/run_scraper.sh)
 ```
 `run_scraper.sh` loads `.env` (if present), activates the virtualenv, acquires a PID lock, runs
 `main.py "$@"` (its arguments are forwarded), and logs to `$LOG_DIR/cron.log`. The start, finish
@@ -968,7 +981,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable job-scraper-web
 sudo systemctl start job-scraper-web
 ```
-The unit reads `/home/edu/job-scraper/.env` via `EnvironmentFile=-` (optional). Restart the service after editing `.env`.
+The unit in the repo expects the release layout (`.../current/...`, see "Release directories"); it only replaces the installed one when the server is switched. It reads `/home/edu/job-scraper/.env` via `EnvironmentFile=-` (optional). Restart the service after editing `.env`.
 
 ### Note on data directory
 `data/` is gitignored — the database and logs are local per machine. Create `data/database/` and `data/logs/` manually on the server after cloning.
