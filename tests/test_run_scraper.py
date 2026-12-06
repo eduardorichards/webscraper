@@ -67,6 +67,28 @@ class TestRunScraper(unittest.TestCase):
         # The other run's lock is left alone
         self.assertEqual((self.log_dir / "scraper.lock").read_text().strip(), str(os.getpid()))
 
+    def test_pending_deploy_skips_run(self):
+        # deploy.sh's worker is waiting to deploy: starting would only delay it
+        self.log_dir.mkdir()
+        pending = self.log_dir / "deploy.pending"
+        pending.write_text("%d 2026-12-06T10:00:00Z\n" % os.getpid())
+        log = self._run("--source", "ats")
+        self.assertIn("Deploy pending (PID %d), skipping run (--source ats)." % os.getpid(), log)
+        self.assertNotIn("FAKE_MAIN_ARGS", log)
+        self.assertTrue(pending.exists())
+        self.assertFalse((self.log_dir / "scraper.lock").exists())
+
+    def test_stale_pending_deploy_is_removed(self):
+        self.log_dir.mkdir()
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        pending = self.log_dir / "deploy.pending"
+        pending.write_text("%d 2026-12-06T10:00:00Z\n" % dead.pid)
+        log = self._run()
+        self.assertIn("Stale deploy.pending found, removing.", log)
+        self.assertIn("FAKE_MAIN_ARGS=[]", log)
+        self.assertFalse(pending.exists())
+
     def test_stale_lock_is_replaced(self):
         self.log_dir.mkdir()
         dead = subprocess.Popen([sys.executable, "-c", "pass"])

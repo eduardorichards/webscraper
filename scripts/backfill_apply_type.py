@@ -78,6 +78,19 @@ def _pid_alive(pid):
     return True
 
 
+def deploy_pending_pid(lock_path):
+    """PID of the deploy worker waiting to deploy, or None.
+
+    deploy.sh writes "<pid> <timestamp>" to deploy.pending next to the lock. A
+    file whose PID is not running is stale (the worker died) and is ignored.
+    """
+    try:
+        pid = int((Path(lock_path).parent / "deploy.pending").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return pid if _pid_alive(pid) else None
+
+
 def acquire_lock(lock_path):
     """Create the lock with our PID, using run_scraper.sh's format.
 
@@ -220,6 +233,11 @@ def main(argv=None, db_file=None, lock_path=LOCK_FILE, scraper=None):
             print(f"  {job['linkedin_job_id']}  {job['date_time']}  "
                   f"score={job['weighted_score']}")
         return 0
+
+    pending_pid = deploy_pending_pid(lock_path)
+    if pending_pid is not None:
+        logger.error("A deploy is pending (PID %s); not starting the backfill.", pending_pid)
+        return 1
 
     try:
         acquire_lock(lock_path)

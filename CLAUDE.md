@@ -138,7 +138,9 @@ Job Scraper/
     ├── fixtures/                # Trimmed logged-out pages: job pages (easy apply, external,
     │                            # criteria), search page, "See more jobs" page; trimmed
     │                            # Greenhouse / Lever / Ashby board responses (*.json)
-    ├── test_run_scraper.py      # Cron wrapper: argument forwarding, log lines, shared lock
+    ├── test_run_scraper.py      # Cron wrapper: argument forwarding, log lines, shared lock,
+    │                            # skip while a deploy is pending
+    ├── test_deploy.py           # deploy.sh: queue, wait for the lock, status codes, failures
     └── test_env.py              # config/env.py tests
 ```
 
@@ -830,6 +832,7 @@ Paths below are under `LOG_DIR` (default `data/logs`); level set by `LOG_LEVEL`.
 - `data/logs/scraper.log` — `RotatingFileHandler`, 5 MB max, 7 backups. Also mirrors to stdout.
 - `data/logs/cron.log` — stdout/stderr captured from cron runs via `run_scraper.sh`
 - `data/logs/scraper.lock` — PID lock file to prevent overlapping cron runs
+- `data/logs/deploy.*` — deploy queue state and log (see "Server Deployment")
 
 ## Known Limitations
 1. **Jobs per search**: at most 60 + 10 × (`SEARCH_MAX_PAGES` − 1) per run (90 by default)
@@ -858,11 +861,24 @@ Every push to `main` runs `.github/workflows/ci.yml`:
 2. **deploy** (push to `main` only, after tests, `production` environment, never concurrent) —
    joins the tailnet as an ephemeral `tag:ci` node, SSHes with `DEPLOY_SSH_KEY`, and the
    server's `authorized_keys` forces that key to run `deploy.sh` (no remote command is sent).
-3. **`deploy.sh`** — `git pull --ff-only`, `venv/bin/pip install -r requirements.txt` only if it
-   changed, `sudo -n systemctl restart job-scraper-web`, health check on
-   `http://localhost:$PORT/` (`PORT` from `.env`, default 5000), prints the deployed short hash.
-   It must not depend on arguments or `SSH_ORIGINAL_COMMAND`, and its body stays inside `main()`
-   because `git pull` can rewrite the running script.
+3. **`deploy.sh`** — idempotent "queue and report": each call (no arguments, the forced command)
+   ensures `origin/main` is deployed and exits `0` deployed / `10` queued or running / `1` failed
+   (not retried until `main` moves; `rm data/logs/deploy.state` to retry). CI asks every 30 s for
+   up to 8 min, then ends with a warning if still queued; the deploy goes on by itself. It must
+   not depend on arguments or `SSH_ORIGINAL_COMMAND` (the only argument, `--worker`, is passed by
+   the script to itself), and its body stays inside functions, exiting on the line that calls
+   `main`, because `git pull` can rewrite the running script.
+   - A detached worker writes `LOG_DIR/deploy.pending` (`<pid> <timestamp>`), waits for
+     `scraper.lock` to be released (runs can last hours; a backfill ~18 h), takes it, then does
+     `git pull --ff-only`, `venv/bin/pip install -r requirements.txt` only if it changed,
+     `sudo -n systemctl restart job-scraper-web` and the health check (`http://localhost:$PORT/`,
+     `PORT` from `.env`, default 5000). It always releases the lock and `deploy.pending`.
+   - While `deploy.pending` names a live worker, `run_scraper.sh` and the backfill skip.
+     A stale file (dead PID) is removed.
+   - It never forces: after `DEPLOY_WAIT_TIMEOUT` (default 36 h) it only notifies (log line for
+     now) once and keeps waiting.
+   - State/logs next to the lock: `deploy.state`, `deploy.pending`, `deploy.worker.pid`,
+     `deploy.log`. Covered by `tests/test_deploy.py` (temp origin/clone, fake systemctl).
 
 Secrets (`production` environment): `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `DEPLOY_SSH_KEY`,
 `DEPLOY_HOST`, `DEPLOY_USER`. Pass them to `run:` scripts via `env:`, never inline `${{ }}`, and
