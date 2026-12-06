@@ -516,7 +516,8 @@ The worker **never forces**: it waits as long as the scraper runs. After `DEPLOY
 (default 129600 s = 36 h, longer than a backfill) it logs and notifies once, and keeps waiting.
 Optional overrides, read from the environment of the process: `DEPLOY_WAIT_TIMEOUT`,
 `DEPLOY_WAIT_POLL` (30 s), `DEPLOY_HEALTH_INTERVAL` (2 s), `DEPLOY_HEALTH_RETRIES` (10),
-`DEPLOY_HEALTH_TIMEOUT` (30 s, `/healthz`), `DEPLOY_HEALTH_PAGE_TIMEOUT` (60 s, `/`).
+`DEPLOY_HEALTH_TIMEOUT` (30 s, `/healthz`), `DEPLOY_HEALTH_PAGE_TIMEOUT` (60 s, `/`),
+`DEPLOY_KEEP_RELEASES` (5), `DEPLOY_PYTHON` (`python3`, builds the virtualenvs).
 
 State and logs are in `LOG_DIR` (default `data/logs`): `deploy.state`, `deploy.pending`,
 `deploy.worker.pid`, `deploy.log`. Useful commands on the server:
@@ -531,6 +532,58 @@ If the server reboots or the worker is killed while waiting, `deploy.pending` be
 (its PID is gone): cron removes it and resumes, and the next `deploy.sh` call (the next push, or
 `./deploy.sh` by hand) queues the deploy again.
 
+### Release directories
+
+With `/home/edu/job-scraper/.releases-enabled` present, each deploy builds a self-contained
+release instead of pulling in place:
+
+```
+/home/edu/job-scraper/            # BASE: shared state, the git checkout, deploy.sh
+├── data/  .env                   # shared by every release (database, logs, backups)
+├── releases/<12-char hash>/      # git archive of one commit + symlinks: data, .env, venv
+├── venvs/<hash of requirements>/ # one virtualenv per requirements.txt, shared by releases
+└── current -> releases/<hash>    # the live release (atomic symlink)
+```
+
+`current` is what cron (`current/run_scraper.sh`) and systemd (`current/venv/bin/python
+web_app.py`, `WorkingDirectory=current`) use. A deploy: builds the release (and its virtualenv if
+`requirements.txt` changed), backs up the database **from the new release, before anything is
+switched**, repoints `current` in one rename, restarts and health-checks. If the checks fail,
+`current` is pointed back at the previous release and the web app restarted. The newest
+`DEPLOY_KEEP_RELEASES` (5) releases that were live, and the live one, are kept; failed or unfinished
+builds and unused virtualenvs are removed after a successful deploy. `run_scraper.sh` resolves
+`current` to the real release directory at start, so a run never changes code halfway.
+
+The checkout in BASE is fast-forwarded to `main` after each successful deploy: that is how
+`deploy.sh` (the SSH forced command, same path as before) updates itself. Without
+`.releases-enabled` the deploy works in place as before (`git pull` in BASE, `venv/`), so this
+can be merged before the server is switched.
+
+**Switching the server to releases (once).** Deploys keep working in place until step 5:
+
+1. `cd /home/edu/job-scraper && ./deploy.sh --bootstrap` builds the first release from the
+   checkout's HEAD (takes a minute: it creates the virtualenv) and points `current` at it.
+2. Crontab: change both lines to `/home/edu/job-scraper/current/run_scraper.sh`.
+3. systemd: `sudo cp /home/edu/job-scraper/current/job-scraper-web.service /etc/systemd/system/
+   && sudo systemctl daemon-reload && sudo systemctl restart job-scraper-web`, then check
+   `curl -s localhost:5000/healthz`.
+4. Make sure no deploy is queued (`cat data/logs/deploy.state`), then:
+5. `touch /home/edu/job-scraper/.releases-enabled`.
+
+To go back, delete `.releases-enabled` and restore the old crontab lines and unit file (BASE is
+still updated on every deploy, so the old paths work).
+
+**Rollback by hand** (the commit it rolls back is not redeployed until `main` moves):
+
+```bash
+cd /home/edu/job-scraper && ./deploy.sh --rollback   # previous release + restart + health check
+```
+
+`--bootstrap` and `--rollback` are only for use on the server: the forced command never passes
+arguments. If you repoint by hand (`ln -sfn releases/<id> current` and `sudo systemctl restart
+job-scraper-web`), the next call of `deploy.sh` will redeploy `origin/main`, so push a revert or
+run `--rollback` instead.
+
 ### Health check and rollback
 
 After the restart the worker checks, up to `DEPLOY_HEALTH_RETRIES` times (2 s apart, so the app
@@ -539,7 +592,8 @@ can start): `GET /healthz` must answer 200 (it opens the database read-only and 
 (the page renders; it takes a few seconds, hence the generous per-request timeouts).
 
 If anything fails after `git pull` (dependencies, backup, restart or health check), the worker
-puts the previous release back automatically:
+puts the previous release back automatically (in releases mode it just repoints `current`; the
+steps below are the in-place mode):
 
 1. `git reset --hard <previous commit>`;
 2. reinstalls the previous `requirements.txt` if it differed;

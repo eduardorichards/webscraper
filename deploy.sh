@@ -41,6 +41,8 @@ WAIT_POLL="${DEPLOY_WAIT_POLL:-30}"          # seconds between scraper lock chec
 WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-129600}" # 36 h: longer than a backfill (~18 h)
 SYSTEMCTL="${DEPLOY_SYSTEMCTL:-sudo -n systemctl}"  # -n: fail instead of prompting
 BACKUP_CMD="${DEPLOY_BACKUP_CMD:-venv/bin/python -m scripts.backup_db}"
+PYTHON="${DEPLOY_PYTHON:-python3}"            # builds the virtualenvs (server: 3.8)
+KEEP_RELEASES="${DEPLOY_KEEP_RELEASES:-5}"
 
 SCRIPT_PATH=""
 LOG_DIR=""
@@ -49,6 +51,10 @@ PENDING_FILE=""
 WORKER_PID_FILE=""
 STATE_FILE=""
 DEPLOY_LOG=""
+RELEASES_DIR=""
+VENVS_DIR=""
+CURRENT_LINK=""
+MODE_FILE=""
 RESTARTED=0      # the web app was restarted by this deploy
 ROLLBACK_NOTE="" # what the rollback did, for the state message
 
@@ -89,6 +95,10 @@ init_paths() {
     WORKER_PID_FILE="$LOG_DIR/deploy.worker.pid"
     STATE_FILE="$LOG_DIR/deploy.state"
     DEPLOY_LOG="$LOG_DIR/deploy.log"
+    RELEASES_DIR="$APP_DIR/releases"
+    VENVS_DIR="$APP_DIR/venvs"
+    CURRENT_LINK="$APP_DIR/current"
+    MODE_FILE="$APP_DIR/.releases-enabled"
 }
 
 # --- state ---------------------------------------------------------------
@@ -152,7 +162,7 @@ entry() {
 
     local target head state state_target
     target=$(git rev-parse origin/main)
-    head=$(git rev-parse HEAD)
+    head=$(live_commit)
     state=$(state_get state)
     state_target=$(state_get target)
 
@@ -165,7 +175,7 @@ entry() {
     # pending/running without a live worker means it died: deploy again
     if [ "$head" = "$target" ] && [ "$state" != "pending" ] && [ "$state" != "running" ]; then
         echo "DEPLOY_STATE=deployed target=${target:0:7} up to date"
-        echo "Deployed $(git rev-parse --short HEAD)"
+        echo "Deployed ${target:0:7}"
         return 0
     fi
 
@@ -318,9 +328,9 @@ rollback_release() {
     return 1
 }
 
-# Pull, deploy, and undo the pull if anything fails. Returns non-zero
-# whenever the new version is not live.
-deploy_release() {
+# In-place mode: pull, deploy, and undo the pull if anything fails. Returns
+# non-zero whenever the new version is not live.
+deploy_release_in_place() {
     local old_commit new_commit
     ROLLBACK_NOTE=""
     RESTARTED=0
@@ -337,6 +347,274 @@ deploy_release() {
     fi
     rollback_release "$old_commit" "$new_commit" || true
     return 1
+}
+
+# --- release directories (modes: see "Release directories" in the README) ---
+#
+# BASE ($APP_DIR) keeps data/, .env, the git checkout and this script. Each
+# deployed commit is exported to releases/<12 chars of the hash>/ with symlinks
+# to the shared data/ and .env and to a virtualenv shared by every release with
+# the same requirements.txt (venvs/<hash of requirements.txt>). `current` is an
+# atomic symlink to the live release: cron and systemd use it, and a rollback
+# is just pointing it at the previous release. Active only while
+# $APP_DIR/.releases-enabled exists; without it the deploy works in the old
+# in-place way (git pull in the checkout), so this can be merged first and
+# switched on after the cron and systemd changes.
+
+releases_mode() {
+    [ -f "$MODE_FILE" ]
+}
+
+# Full hash of the version that is live
+live_commit() {
+    if releases_mode; then
+        if [ -f "$CURRENT_LINK/.commit" ]; then
+            cat "$CURRENT_LINK/.commit"
+        fi
+    else
+        git rev-parse HEAD
+    fi
+}
+
+# First 12 hex chars of the SHA-256 of stdin
+sha256_short() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum | cut -c1-12
+    else
+        shasum -a 256 | cut -c1-12
+    fi
+}
+
+# Replace the symlink $2 so that it points at $1 in one rename: at no moment
+# does it not exist. (mv -T on GNU, mv -h on BSD/macOS: don't follow $2.)
+atomic_symlink() {
+    local tmp="$2.tmp.$$" flag="-h"
+    if mv --version 2>/dev/null | grep -q GNU; then
+        flag="-T"
+    fi
+    rm -f "$tmp"
+    ln -s "$1" "$tmp"
+    mv -f "$flag" "$tmp" "$2"
+}
+
+# Directory the `current` symlink points to, empty if there is none
+current_release_dir() {
+    if [ -L "$CURRENT_LINK" ]; then
+        readlink "$CURRENT_LINK"
+    fi
+}
+
+# virtualenv for a requirements.txt, created once and reused by every release
+# with the same file. Prints its path (everything else goes to stderr).
+build_venv() {
+    local venv
+    venv="$VENVS_DIR/$(sha256_short < "$1")"
+    if [ -f "$venv/.ok" ]; then
+        echo "$venv"
+        return 0
+    fi
+    rm -rf "$venv"
+    mkdir -p "$VENVS_DIR"
+    echo "Creating the virtualenv ${venv##*/}" >&2
+    "$PYTHON" -m venv "$venv" >&2 || return 1
+    "$venv/bin/pip" install -r "$1" >&2 || return 1
+    touch "$venv/.ok"
+    echo "$venv"
+}
+
+# Export a commit to releases/<id>/ (once; an existing complete one is reused).
+# Prints the directory.
+build_release() {
+    local commit=$1 dir partial venv
+    dir="$RELEASES_DIR/${commit:0:12}"
+    if [ -f "$dir/.commit" ]; then
+        echo "$dir"
+        return 0
+    fi
+    partial="$dir.partial"
+    mkdir -p "$RELEASES_DIR"
+    rm -rf "$partial" "$dir"
+    mkdir "$partial"
+    echo "Building release ${commit:0:7}" >&2
+    git archive "$commit" | tar -x -C "$partial" || return 1
+    venv=$(build_venv "$partial/requirements.txt") || return 1
+    ln -s "$venv" "$partial/venv"
+    ln -s "$APP_DIR/data" "$partial/data"
+    if [ -e "$APP_DIR/.env" ]; then
+        ln -s "$APP_DIR/.env" "$partial/.env"
+    fi
+    echo "$commit" > "$partial/.commit"
+    mv "$partial" "$dir"
+    echo "$dir"
+}
+
+# Mark a release as having been live. The number orders releases (mtimes tie).
+mark_deployed() {
+    local n=0
+    if [ -f "$RELEASES_DIR/.seq" ]; then
+        read -r n < "$RELEASES_DIR/.seq" || true
+    fi
+    n=$((n + 1))
+    echo "$n" > "$RELEASES_DIR/.seq"
+    echo "$n" > "$1/.deployed"
+}
+
+# "<sequence> <dir>" of every release that has been live, newest first
+deployed_releases() {
+    local marker
+    for marker in "$RELEASES_DIR"/*/.deployed; do
+        if [ -f "$marker" ]; then
+            echo "$(cat "$marker") $(dirname "$marker")"
+        fi
+    done | sort -rn
+}
+
+# Newest release that has been live other than $1; empty if none
+previous_release_dir() {
+    local seq dir
+    while read -r seq dir; do
+        if [ "$dir" != "$1" ]; then
+            echo "$dir"
+            return 0
+        fi
+    done < <(deployed_releases)
+}
+
+# Keep the live release and the newest KEEP_RELEASES that have been live;
+# delete the rest (and unfinished builds), then the virtualenvs nobody uses.
+prune_releases() {
+    local live seq dir kept=0 entry venv
+    live=$(current_release_dir)
+    local keep_list=" $live "
+    while read -r seq dir; do
+        if [ "$kept" -lt "$KEEP_RELEASES" ]; then
+            keep_list="$keep_list$dir "
+            kept=$((kept + 1))
+        fi
+    done < <(deployed_releases)
+    for entry in "$RELEASES_DIR"/*; do
+        if [ -d "$entry" ] && [[ "$keep_list" != *" $entry "* ]]; then
+            echo "Removing old release ${entry##*/}"
+            rm -rf "$entry"
+        fi
+    done
+    local used=" "
+    for entry in "$RELEASES_DIR"/*; do
+        if [ -L "$entry/venv" ]; then
+            used="$used$(readlink "$entry/venv") "
+        fi
+    done
+    for venv in "$VENVS_DIR"/*; do
+        if [ -d "$venv" ] && [[ "$used" != *" $venv "* ]]; then
+            echo "Removing unused virtualenv ${venv##*/}"
+            rm -rf "$venv"
+        fi
+    done
+}
+
+# Releases-mode deploy: build the release, back up, switch `current`, restart
+# and check; on failure, point `current` back at the previous release.
+deploy_release_releases() {
+    local target new_dir prev_dir
+    ROLLBACK_NOTE=""
+    RESTARTED=0
+    git fetch --quiet origin main || return 1
+    target=$(git rev-parse origin/main) || return 1
+    prev_dir=$(current_release_dir)
+    new_dir=$(build_release "$target") || return 1
+
+    # Backup with the new release's code and venv (data/ is shared), before
+    # anything is switched: a failure here leaves the live release untouched.
+    echo "Backing up the database"
+    # BACKUP_CMD is meant to word-split
+    # shellcheck disable=SC2086
+    if ! (cd "$new_dir" && $BACKUP_CMD); then
+        echo "Database backup failed; nothing was switched" >&2
+        ROLLBACK_NOTE="nothing was switched"
+        return 1
+    fi
+
+    atomic_symlink "$new_dir" "$CURRENT_LINK" || return 1
+    RESTARTED=1
+    local port
+    port=$(env_value PORT)
+    if restart_service && check_health "${port:-5000}"; then
+        mark_deployed "$new_dir"
+        # Keep the checkout (and so this script) in step with main; not needed
+        # to run the release, so a failure here is only a warning
+        git merge --ff-only --quiet origin/main || echo "Warning: could not fast-forward the checkout" >&2
+        prune_releases
+        return 0
+    fi
+
+    if [ -z "$prev_dir" ] || [ "$prev_dir" = "$new_dir" ]; then
+        ROLLBACK_NOTE="nothing to roll back to"
+        return 1
+    fi
+    echo "Rolling back ${new_dir##*/} -> ${prev_dir##*/}" >&2
+    if atomic_symlink "$prev_dir" "$CURRENT_LINK" && restart_service && check_health "${port:-5000}"; then
+        ROLLBACK_NOTE="rolled back to ${prev_dir##*/}, healthy"
+    else
+        ROLLBACK_NOTE="rolled back to ${prev_dir##*/} but it is NOT healthy: check the web app"
+    fi
+    return 1
+}
+
+# --- commands run by hand on the server (the forced command never sends args) ---
+
+# deploy.sh --bootstrap: build the first release from the checkout's HEAD and
+# point `current` at it, without switching to releases mode.
+bootstrap_command() {
+    cd "$APP_DIR"
+    local commit dir
+    commit=$(git rev-parse HEAD)
+    dir=$(build_release "$commit")
+    if [ ! -f "$dir/.deployed" ]; then
+        mark_deployed "$dir"
+    fi
+    atomic_symlink "$dir" "$CURRENT_LINK"
+    cat <<MSG
+Release ${commit:0:7} built and current -> $dir
+Next, in this order (see README "Release directories"):
+  1. crontab: use $CURRENT_LINK/run_scraper.sh
+  2. systemd: install job-scraper-web.service from $CURRENT_LINK, daemon-reload, restart
+  3. touch $MODE_FILE
+MSG
+}
+
+# deploy.sh --rollback: point `current` at the previous release and restart.
+rollback_command() {
+    cd "$APP_DIR"
+    if ! releases_mode; then
+        echo "Not in releases mode ($MODE_FILE is missing)" >&2
+        return 1
+    fi
+    if [ -n "$(worker_pid)" ]; then
+        echo "A deploy is running (PID $(worker_pid)); wait for it to end" >&2
+        return 1
+    fi
+    local live prev port
+    live=$(current_release_dir)
+    prev=$(previous_release_dir "$live")
+    if [ -z "$prev" ]; then
+        echo "There is no previous release" >&2
+        return 1
+    fi
+    atomic_symlink "$prev" "$CURRENT_LINK"
+    port=$(env_value PORT)
+    restart_service
+    # Don't let the next call of deploy.sh deploy the bad commit again
+    write_state failed "$(git rev-parse origin/main)" "manual rollback to ${prev##*/}"
+    check_health "${port:-5000}"
+    echo "Rolled back to ${prev##*/}. Calls of deploy.sh won't redeploy $(git rev-parse --short origin/main) until main moves."
+}
+
+deploy_release() {
+    if releases_mode; then
+        deploy_release_releases
+    else
+        deploy_release_in_place
+    fi
 }
 
 worker() {
@@ -357,7 +635,7 @@ worker() {
     local rc=0 commit
     deploy_release || rc=$?
     if [ "$rc" -eq 0 ]; then
-        commit=$(git rev-parse HEAD)
+        commit=$(live_commit)
         write_state deployed "$commit" "Deployed ${commit:0:7}"
         log "Deployed ${commit:0:7}"
         notify "Deployed ${commit:0:7}"
@@ -373,11 +651,12 @@ worker() {
 
 main() {
     init_paths
-    if [ "${1:-}" = "--worker" ]; then
-        worker
-    else
-        entry
-    fi
+    case "${1:-}" in
+        --worker) worker ;;
+        --bootstrap) bootstrap_command ;;
+        --rollback) rollback_command ;;
+        *) entry ;;
+    esac
 }
 
 main "$@"; exit $?

@@ -75,7 +75,8 @@ def _pid_alive(pid):
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("git") and shutil.which("curl"),
                      "bash, git and curl are required")
-class TestDeploy(unittest.TestCase):
+class DeployCase(unittest.TestCase):
+    """Temp origin + clone + fakes; the tests are in the subclasses."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -108,7 +109,18 @@ class TestDeploy(unittest.TestCase):
         fake_systemctl.write_text(
             '#!/bin/sh\necho "$@" >> "%s"\necho systemctl >> "%s"\n' % (self.calls, self.events))
         fake_systemctl.chmod(0o755)
-        self.fake_backup = self._script(root / "backup_ok", 'echo backup >> "%s"' % self.events)
+        self.backup_cwd = root / "backup_cwd.txt"
+        self.fake_backup = self._script(
+            root / "backup_ok", 'echo backup >> "%s"\npwd >> "%s"' % (self.events, self.backup_cwd))
+        # "python -m venv DIR" creates DIR with a fake pip
+        self.venv_calls = root / "venv_calls.txt"
+        self.fake_python = self._script(root / "fakepython", (
+            'if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then\n'
+            '  mkdir -p "$3/bin"\n'
+            '  printf \'#!/bin/sh\\necho "$@" >> "%s"\\n\' > "$3/bin/pip"\n'
+            '  chmod +x "$3/bin/pip"\n'
+            '  echo "$3" >> "%s"\n'
+            'fi') % (self.pip_calls, self.venv_calls))
         self.failing_backup = self._script(root / "backup_fail", 'echo "disk exploded" >&2\nexit 1')
         pip = self.app / "venv" / "bin" / "pip"
         pip.parent.mkdir(parents=True)
@@ -117,7 +129,8 @@ class TestDeploy(unittest.TestCase):
 
         self.env = dict(
             os.environ, DEPLOY_APP_DIR=str(self.app), DEPLOY_SYSTEMCTL=str(fake_systemctl),
-            DEPLOY_BACKUP_CMD=str(self.fake_backup), DEPLOY_WAIT_POLL="0.2", DEPLOY_HEALTH_INTERVAL="0.1", DEPLOY_HEALTH_RETRIES="3", **GIT_ENV)
+            DEPLOY_BACKUP_CMD=str(self.fake_backup), DEPLOY_PYTHON=str(self.fake_python),
+            DEPLOY_WAIT_POLL="0.2", DEPLOY_HEALTH_INTERVAL="0.1", DEPLOY_HEALTH_RETRIES="3", **GIT_ENV)
         self.addCleanup(self._kill_worker)
         self.sleepers = []
         self.addCleanup(self._kill_sleepers)
@@ -203,7 +216,10 @@ class TestDeploy(unittest.TestCase):
         path = self.logs / "deploy.log"
         return path.read_text() if path.exists() else ""
 
-    # --- tests ---
+
+class TestDeploy(DeployCase):
+    """In-place mode (no .releases-enabled): git pull in the checkout."""
+
 
     def test_up_to_date_does_nothing(self):
         code, out = self._entry()
@@ -456,6 +472,194 @@ class TestDeploy(unittest.TestCase):
         code, out = self._wait_done()
         self.assertEqual(code, DEPLOYED, out)
         self.assertFalse((self.logs / "deploy.pending").exists())
+
+
+
+class TestReleases(DeployCase):
+    """Releases mode: releases/<id>, shared venvs, atomic `current`."""
+
+    def setUp(self):
+        super().setUp()
+        (self.app / "data").mkdir()
+        self.initial_id = self._head(self.app)[:12]
+        code, out = self._deploy_sh("--bootstrap")
+        self.assertEqual(code, 0, out)
+        (self.app / ".releases-enabled").write_text("")
+        # The "bad commit" marker lives in the live release, not in the checkout
+        self.health.broken_file = str(self.app / "current" / "BROKEN")
+
+    def _deploy_sh(self, *args, **env):
+        result = subprocess.run(["bash", str(self.app / "deploy.sh")] + list(args),
+                                env=dict(self.env, **env), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
+        return result.returncode, result.stdout + result.stderr
+
+    def _deploy(self, **env):
+        self._entry(**env)
+        return self._wait_done(**env)
+
+    def _release(self, commit_id):
+        return self.app / "releases" / commit_id[:12]
+
+    def _current(self):
+        return Path(os.readlink(str(self.app / "current")))
+
+    def _releases(self):
+        return sorted(p.name for p in (self.app / "releases").iterdir() if p.is_dir())
+
+    def _venvs(self):
+        return sorted(p.name for p in (self.app / "venvs").iterdir())
+
+    def test_bootstrap_builds_the_first_release_without_switching_mode(self):
+        release = self._release(self.initial_id)
+        self.assertEqual(self._current(), release)
+        self.assertEqual((release / ".commit").read_text().strip(), self._head(self.app))
+        self.assertTrue((release / "requirements.txt").exists())  # Exported from git
+        self.assertFalse((release / ".git").exists())
+        self.assertEqual(Path(os.readlink(str(release / "data"))), self.app / "data")
+        self.assertEqual(Path(os.readlink(str(release / ".env"))), self.app / ".env")
+        venv = Path(os.readlink(str(release / "venv")))
+        self.assertEqual(venv.parent, self.app / "venvs")
+        self.assertTrue((venv / ".ok").exists())
+        self.assertEqual(len(self.pip_calls.read_text().splitlines()), 1)
+        self.assertEqual(self._restarts(), [])
+
+    def test_up_to_date_when_current_is_main(self):
+        code, out = self._entry()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertEqual(self._restarts(), [])
+
+    def test_deploy_builds_a_release_and_switches_current(self):
+        old = self._current()
+        self._push_commit(app_file="x\n")
+        target = self._head(self.work)
+
+        code, out = self._deploy()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertEqual(self._current(), self._release(target))
+        self.assertEqual((self._release(target) / "app_file").read_text(), "x\n")
+        self.assertTrue(old.exists())  # The previous release is kept
+        self.assertEqual(self._restarts(), ["restart job-scraper-web"])
+        # Same requirements.txt: the virtualenv is shared, not rebuilt
+        self.assertEqual(os.readlink(str(self._release(target) / "venv")),
+                         os.readlink(str(old / "venv")))
+        self.assertEqual(len(self.venv_calls.read_text().splitlines()), 1)
+        # The backup ran with the new release's code, before the switch/restart
+        self.assertEqual(self.events.read_text().split(), ["backup", "systemctl"])
+        self.assertEqual(Path(self.backup_cwd.read_text().strip()).name, target[:12])
+        # The checkout (and so deploy.sh) follows main
+        self.assertEqual(self._head(self.app), target)
+
+    def test_new_requirements_get_their_own_virtualenv(self):
+        old = self._current()
+        self._push_commit(**{"requirements.txt": "requests\nflask\n"})
+        target = self._head(self.work)
+
+        code, out = self._deploy()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertNotEqual(os.readlink(str(self._release(target) / "venv")),
+                            os.readlink(str(old / "venv")))
+        self.assertEqual(len(self._venvs()), 2)
+        self.assertEqual(len(self.venv_calls.read_text().splitlines()), 2)
+
+    def test_unhealthy_release_is_rolled_back_by_pointing_current_back(self):
+        old = self._current()
+        self._push_commit("bad commit", BROKEN="1\n")
+        target = self._head(self.work)
+
+        code, out = self._deploy()
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("rolled back to %s, healthy" % old.name, out)
+        self.assertEqual(self._current(), old)
+        self.assertEqual(len(self._restarts()), 2)
+        self.assertEqual(self.health.paths[-2:], ["/healthz", "/"])
+        # Not retried while main stays on the bad commit
+        code, _ = self._entry()
+        self.assertEqual(code, FAILED)
+        self.assertEqual(len(self._restarts()), 2)
+        # The live version is still the old one, so a fix is a normal deploy
+        (self.work / "BROKEN").unlink()
+        self._push_commit("fix")
+        code, out = self._deploy()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertEqual(self._current(), self._release(self._head(self.work)))
+        # The release that failed was never live: the next successful deploy removes it
+        self.assertFalse(self._release(target).exists())
+
+    def test_failed_backup_switches_nothing(self):
+        old = self._current()
+        self._push_commit(app_file="x\n")
+        env = {"DEPLOY_BACKUP_CMD": str(self.failing_backup)}
+        code, out = self._deploy(**env)
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("nothing was switched", out)
+        self.assertEqual(self._current(), old)
+        self.assertEqual(self._restarts(), [])
+
+    def test_first_release_without_a_previous_one_has_nothing_to_roll_back_to(self):
+        (self.app / "current").unlink()
+        self._push_commit("bad", BROKEN="1\n")
+        code, out = self._deploy()
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("nothing to roll back to", out)
+
+    def test_old_releases_and_unused_virtualenvs_are_pruned(self):
+        env = {"DEPLOY_KEEP_RELEASES": "2"}
+        self._push_commit(**{"requirements.txt": "requests\nflask\n"})
+        ids = [self._head(self.work)[:12]]
+        self.assertEqual(self._deploy(**env)[0], DEPLOYED)
+        for n in range(2):
+            self._push_commit("change %d" % n, app_file="%d\n" % n)
+            ids.append(self._head(self.work)[:12])
+            code, out = self._deploy(**env)
+            self.assertEqual(code, DEPLOYED, out)
+
+        # Newest two (and the live one, the newest): the initial release and the
+        # first deploy are gone, and the virtualenv only they used with it
+        self.assertEqual(self._releases(), sorted(ids[1:]))
+        self.assertEqual(len(self._venvs()), 1)
+        self.assertEqual(self._current(), self._release(ids[2]))
+
+    def test_manual_rollback_points_current_at_the_previous_release(self):
+        old = self._current()
+        self._push_commit(app_file="x\n")
+        target = self._head(self.work)
+        self.assertEqual(self._deploy()[0], DEPLOYED)
+
+        code, out = self._deploy_sh("--rollback")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self._current(), old)
+        self.assertEqual(len(self._restarts()), 2)
+        # deploy.sh doesn't redeploy the commit that was rolled back...
+        code, out = self._entry()
+        self.assertEqual(code, FAILED, out)
+        self.assertIn("manual rollback", out)
+        self.assertEqual(len(self._restarts()), 2)
+        # ...until main moves
+        self._push_commit("next", app_file="y\n")
+        code, out = self._deploy()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertNotEqual(target, self._head(self.work))
+
+    def test_manual_rollback_needs_a_previous_release(self):
+        code, out = self._deploy_sh("--rollback")
+        self.assertEqual(code, 1, out)
+        self.assertIn("no previous release", out)
+
+    def test_manual_rollback_needs_releases_mode(self):
+        (self.app / ".releases-enabled").unlink()
+        code, out = self._deploy_sh("--rollback")
+        self.assertEqual(code, 1, out)
+        self.assertIn("Not in releases mode", out)
+
+    def test_without_the_marker_the_old_in_place_deploy_is_used(self):
+        (self.app / ".releases-enabled").unlink()
+        old = self._current()
+        self._push_commit(app_file="x\n")
+        code, out = self._deploy()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertEqual(self._current(), old)  # No new release
+        self.assertEqual(self._head(self.app), self._head(self.work))
 
 
 if __name__ == "__main__":
