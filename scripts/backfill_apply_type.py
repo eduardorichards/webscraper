@@ -160,6 +160,8 @@ def update_apply_type(db_file, linkedin_job_id, apply_type, apply_url):
     """, (apply_type, apply_url, linkedin_job_id))
     conn.commit()
     conn.close()
+    # The job list reads job_summary_cache
+    SQLiteStorage(db_file, ensure_schema=False).refresh_job_summary([linkedin_job_id])
 
 
 def backfill(db_file, jobs, scraper=None):

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import web_app
+from utils import db_migrations
 from utils.sqlite_storage import SQLiteStorage
 
 JOBS = [
@@ -37,6 +38,7 @@ class TestApplyColumn(unittest.TestCase):
                          (job_id, apply_type, apply_url))
         conn.commit()
         conn.close()
+        SQLiteStorage(db_file=self.db_path).refresh_job_summary()  # The job list reads the cache
 
         db_path = self.db_path
 
@@ -116,6 +118,7 @@ class TestHideFilters(unittest.TestCase):
                          (job_id, seniority))
         conn.commit()
         conn.close()
+        SQLiteStorage(db_file=self.db_path).refresh_job_summary()  # The job list reads the cache
 
         db_path = self.db_path
 
@@ -204,6 +207,7 @@ class TestResultsPage(unittest.TestCase):
                           'Description of %s. ' % job_id + 'y' * 600))
         conn.commit()
         conn.close()
+        SQLiteStorage(db_file=self.db_path).refresh_job_summary()  # The job list reads the cache
 
         db_path = self.db_path
 
@@ -395,7 +399,7 @@ class TestHealthz(unittest.TestCase):
         SQLiteStorage(db_file=self.db_path)
         response = self._get()
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json(), {'status': 'ok', 'schema_version': 1})
+        self.assertEqual(response.get_json(), {'status': 'ok', 'schema_version': db_migrations.REQUIRED_VERSION})
 
     def test_503_when_the_database_is_missing(self):
         with self.assertLogs(web_app.logger, 'ERROR'):

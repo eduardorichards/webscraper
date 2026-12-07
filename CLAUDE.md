@@ -102,12 +102,14 @@ Job Scraper/
 ├── scripts/
 │   ├── backfill_apply_type.py   # One-off apply_type backfill (fetches LinkedIn)
 │   ├── rescore_jobs.py          # Re-score stored descriptions (no fetching)
+│   ├── profile_web.py           # Read-only timings of the job list page's queries
 │   ├── backfill_search.py       # Deep search backfill (longer window, more pages), lock-aware
 │   ├── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
 │   └── migrate.py               # Apply pending schema migrations (run by deploy.sh)
 ├── utils/
 │   ├── sqlite_storage.py        # SQLiteStorage class (queries, views, list syncs)
-│   ├── db_migrations.py         # Versioned schema migrations (baseline + rules)
+│   ├── db_migrations.py         # Versioned schema migrations (baseline, cache table + rules)
+│   ├── summary_cache.py         # job_summary_cache: rebuild / refresh the rows the list reads
 │   ├── aggregators.py           # load_aggregators() for config/aggregators.json
 │   ├── companies.py             # load_companies() for config/companies.json
 │   ├── job_keys.py              # Job keys per source, source_of(), job_url_for()
@@ -121,6 +123,8 @@ Job Scraper/
     ├── test_scraper.py          # Unit tests
     ├── test_sqlite_storage.py   # Storage tests
     ├── test_migrations.py       # Schema migration idempotency
+    ├── test_summary_cache.py    # job_summary_cache == the views (filters, sorts), stays current
+    ├── test_profile_web.py      # scripts/profile_web.py
     ├── test_db_migrations.py    # schema_migrations: run once, heavy flag, behind/ahead, rollback
     ├── test_migrate_script.py   # scripts/migrate.py: exit codes, scraper lock, --status
     ├── test_search_runs.py      # search_runs tracking (HTTP mocked)
@@ -548,7 +552,7 @@ CREATE TABLE blacklisted_companies (
 ```
 
 ### aggregator_companies table
-Synced from `config/aggregators.json` on every init; separate from the manual blacklist.
+Synced from `config/aggregators.json` by `migrate()` (each deploy); separate from the manual blacklist.
 ```sql
 CREATE TABLE aggregator_companies (
     company TEXT PRIMARY KEY,
@@ -563,7 +567,7 @@ CREATE TABLE aggregator_companies (
   `count_skipped_aggregator_jobs(since)` counts pending ones first seen at/after `since`.
 
 ### companies table
-Synced from `config/companies.json` on every init (inserts/updates config fields, deletes
+Synced from `config/companies.json` by `migrate()` (inserts/updates config fields, deletes
 unlisted companies); the sync never touches `last_checked_at` / `last_job_count`.
 ```sql
 CREATE TABLE companies (
@@ -655,9 +659,38 @@ CREATE TABLE job_reviews (
   through the window function); the UI fetches `SUBSTR(description, 1, 500)` for the current
   page only (`get_description_snippets()`).
 - **`job_summary_unique`**: same columns; keeps at most 2 rows per `(title, company)`,
-  preferring the lowest non-NULL `applicant_count` (`ROW_NUMBER()` window). This is what
-  the web app uses. Because of the window function, any query on it scans the whole view
-  (~0.35 s on ~100k jobs).
+  preferring the lowest non-NULL `applicant_count` (`ROW_NUMBER()` window). Because of the
+  window function, any query on it scans the whole history (~0.45 s on ~100k jobs, and twice per
+  page: count + rows), whatever the filters. The web app and `/api/shortlist` therefore do **not**
+  read it any more: they read `job_summary_cache` (below). The views stay for `unique=False`, for
+  the previous release (rollback) and as the reference the cache tests compare against.
+
+### job_summary_cache (what the job list reads)
+`SQLiteStorage.get_job_summary(unique=True)` / `count_job_summary(unique=True)` read this table:
+the rows of `job_summary_unique`, precomputed, plus `group_rank` (position in the same
+`(title, company)`, lowest `applicant_count` first, NULL last, ties by `linkedin_job_id`; the list
+shows ranks 1-2) and `title_above` (`title_above_level(title)`, so the filter doesn't call Python
+per row). Indexed on `date_time`, `weighted_score` and `(title, company)`. The default page went
+from ~1.2 s to ~0.17 s on a copy of the production data (count 590 → 43 ms, 50 rows 520 → 45 ms),
+and no longer depends on the time window. Defined and documented in `utils/summary_cache.py`.
+- One row per job in `job_posts` with a `job_searches` row, with the columns of the job's **first
+  hit** (lowest `job_searches.id`): that is what the view shows (SQLite's "arbitrary row" for the
+  bare columns; verified on a copy of the production data: 0 differences in 103,236 rows). Using
+  the latest hit would show fresher titles, but it changes what the list shows.
+- It is derived data. `migrate()` rebuilds all of it at every deploy; `save_job_analysis` refreshes
+  the analyzed job (and re-ranks its group) in the same transaction; `rescore_jobs.py` rebuilds at
+  the end; `backfill_apply_type.py` refreshes each job it updates; `analyze_keywords()` and
+  `collect_ats_jobs()` rebuild at the end of a run (which also picks up new search hits).
+- **Rule: anything that writes `job_posts`, or changes the title / company of a job, must call
+  `SQLiteStorage.refresh_job_summary(job_ids)` (or without ids for a full rebuild, ~1 s).** Raw
+  `INSERT` / `UPDATE` in a test need it too: the test suite runs with
+  `SQLiteStorage.SUMMARY_VIEW_FALLBACK = False` (`tests/__init__.py`), so a forgotten refresh shows
+  up as missing rows instead of passing through the view. In production, while the cache has no rows
+  although there are jobs (right after the migration that creates it), the unique list falls back to
+  the view.
+- The previous release ignores the table (it reads the views) and does not refresh it; the next
+  deploy's `migrate()` rebuilds it, so a rollback is safe.
+- Profile the page with `python -m scripts.profile_web [--db PATH]` (read-only).
 
 ### Timestamp format
 `job_posts.date_time` / `posted_at`, all `scraped_at` columns and the `search_runs` timestamps are stored as

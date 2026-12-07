@@ -66,6 +66,7 @@ class TestShortlist(unittest.TestCase):
                      " VALUES ('4000000011', '2026-11-14')")
         conn.commit()
         conn.close()
+        SQLiteStorage(db_file=self.db_path).refresh_job_summary()  # The job list reads the cache
 
         db_path = self.db_path
 
@@ -128,6 +129,7 @@ class TestShortlist(unittest.TestCase):
                      " WHERE linkedin_job_id = '4000000002'")
         conn.commit()
         conn.close()
+        SQLiteStorage(db_file=self.db_path).refresh_job_summary(['4000000002'])
         self.assertEqual(self._get()['jobs'][0]['matched_keywords'], [])
 
     def test_ordered_by_score_desc(self):
@@ -154,6 +156,7 @@ class TestShortlist(unittest.TestCase):
                          (job_id, _ago(minutes=5)))
         conn.commit()
         conn.close()
+        SQLiteStorage(db_file=self.db_path).refresh_job_summary()  # The job list reads the cache
         self.assertEqual(self._ids(self._get()),
                          ['4000000015', '4000000002', '4000000001', '4000000003'])
 

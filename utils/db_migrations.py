@@ -254,10 +254,49 @@ def baseline(cursor):
     """)
 
 
+def add_job_summary_cache(cursor):
+    """The precomputed rows behind the job list (see utils/summary_cache.py).
+    Only creates the empty table and its indexes: it is filled by
+    SQLiteStorage.migrate(), right after the migrations, from the code of the
+    release being deployed. Backward compatible: the previous release ignores
+    the table and keeps using the views."""
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS job_summary_cache (
+        linkedin_job_id TEXT PRIMARY KEY,
+        title TEXT,
+        company TEXT,
+        location TEXT,
+        date_time TEXT,
+        applicant_count INTEGER,
+        weighted_score REAL,
+        match_percentage REAL,
+        total_matches INTEGER,
+        matched_keywords TEXT,
+        apply_type TEXT,
+        apply_url TEXT,
+        seniority_level TEXT,
+        applicant_count_qualifier TEXT,
+        employment_type TEXT,
+        industries TEXT,
+        source TEXT,
+        job_url TEXT,
+        group_rank INTEGER NOT NULL,
+        title_above INTEGER NOT NULL DEFAULT 0
+    )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_summary_cache_date"
+                   " ON job_summary_cache(date_time)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_summary_cache_score"
+                   " ON job_summary_cache(weighted_score)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_summary_cache_group"
+                   " ON job_summary_cache(title, company)")
+
+
 MIGRATIONS = [
     Migration(1, "baseline", baseline, heavy=False),
+    Migration(2, "job_summary_cache", add_job_summary_cache, heavy=False),
     # Append new migrations here (see the rules above), e.g.
-    # Migration(2, "add_foo_column", add_foo_column, heavy=False),
+    # Migration(3, "add_foo_column", add_foo_column, heavy=False),
 ]
 
 

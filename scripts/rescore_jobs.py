@@ -133,8 +133,12 @@ def main(argv=None, db_file=None, keyword_config=None):
         return 0
 
     logger.info("Re-scoring %d jobs with scoring_version %s", pending, version)
-    rescored, changed = rescore(storage.db_file, keyword_config,
-                                args.rescore_all, args.limit)
+    try:
+        rescored, changed = rescore(storage.db_file, keyword_config,
+                                    args.rescore_all, args.limit)
+    finally:
+        # The job list reads job_summary_cache: bring it up to date with the new scores
+        storage.refresh_job_summary()
     logger.info("Summary: rescored=%d / score_changed=%d / scoring_version=%s",
                 rescored, changed, version)
     return 0
