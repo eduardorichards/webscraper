@@ -23,7 +23,9 @@ cron via `run_scraper.sh --source ats` (see "Cron").
 - All code, comments, UI text, docs and commit messages must be in English.
 - Do not run the scraper (`main.py`) unless explicitly asked — it hits LinkedIn and can get the IP blocked.
 - Pushing to `main` deploys to production automatically (see "Server Deployment"). Do not push
-  unless explicitly asked, and never SSH into the server.
+  unless explicitly asked, and never SSH into the server. Work on a branch and open a PR; the
+  deploy waits for a running scraper, backs up and migrates the database, and rolls back by itself
+  if the health check fails (README "CI/CD" has the whole flow and "If something goes wrong").
 - The server runs Python 3.8: code must stay 3.8 compatible. No `X | Y` type unions, no
   built-in generics like `list[int]` / `dict[str, int]` in annotations (use `typing.List` etc.),
   no `str.removeprefix` / `removesuffix`, no `zoneinfo`, no `match` statements. CI runs the tests
@@ -957,16 +959,25 @@ never hardcode hostnames, IPs or usernames in the workflow. Actions are pinned t
 the README "CI/CD" section.
 
 ### Manual deploy (fallback)
-If CI is unavailable, push from the local machine and run the same script on the server:
+If CI or Tailscale is unavailable, push from the local machine and run the same script on the server:
 ```bash
 # Local
 git push origin main
 
 # Server (queues and reports like CI; in releases mode this builds the release)
 cd /home/edu/job-scraper && ./deploy.sh
-# or fully manual, in-place mode only (no .releases-enabled):
-git pull --ff-only && venv/bin/pip install -r requirements.txt && sudo systemctl restart job-scraper-web
+cat data/logs/deploy.state            # pending | running | deployed | failed
 ```
+In-place mode only (no `.releases-enabled`), the fully manual equivalent is
+`git pull --ff-only && venv/bin/pip install -r requirements.txt && sudo systemctl restart job-scraper-web`.
+The README ("If something goes wrong") has the table of situations: what is live, a deploy that
+stays queued, a failed deploy, rollback (`./deploy.sh --rollback`), restoring the backup.
+
+### Branch protection
+`main` is unprotected as of 2026-12-06 (no ruleset; `production` accepts any branch). Recommended
+(README "Branch protection", with the ruleset JSON): block deletion and force pushes, require a PR
+with 0 approvals and the `test` check (not "up to date"), no bypass, restrict the `production`
+environment to `main`. Don't apply repo settings without being asked.
 
 ### Server setup (first time)
 ```bash
