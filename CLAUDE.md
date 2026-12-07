@@ -102,6 +102,7 @@ Job Scraper/
 ├── scripts/
 │   ├── backfill_apply_type.py   # One-off apply_type backfill (fetches LinkedIn)
 │   ├── rescore_jobs.py          # Re-score stored descriptions (no fetching)
+│   ├── backfill_search.py       # Deep search backfill (longer window, more pages), lock-aware
 │   ├── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
 │   └── migrate.py               # Apply pending schema migrations (run by deploy.sh)
 ├── utils/
@@ -130,6 +131,7 @@ Job Scraper/
     ├── test_web_app.py          # Web UI filters, chips, presentation, applications API
     │                            # (Flask test client)
     ├── test_backfill_apply_type.py # Backfill selection, no-overwrite, lock (HTTP mocked)
+    ├── test_backfill_search.py  # Deep search backfill: options, lock, waits for scraper / deploy
     ├── test_pagination.py       # "See more jobs" pagination, 429, search_runs pages (HTTP mocked)
     ├── test_job_ids.py          # 10-digit job ID extraction/validation
     ├── test_job_criteria.py     # Criteria parsing on a current job page (no job function)
@@ -752,6 +754,24 @@ SELECT * FROM job_summary;
 ```
 
 ## Common Tasks
+
+### Backfill searches (deep run)
+`scripts/backfill_search.py` runs every `SEARCH_TEMPLATES` entry with a longer window and more
+pages than the hourly run, then `analyze_keywords(since=<start>)`. It hits LinkedIn for hours, so
+don't run it unless asked (`--dry-run` is safe).
+```bash
+python -m scripts.backfill_search --dry-run
+python -m scripts.backfill_search [--since 1w] [--max-pages 45] [--max-results 500] [--no-wait]
+```
+- Defaults replace the old hand-made `~/backfill.sh`: `--since 1w` (`TIME_POSTED_MAPPING` keys),
+  `--max-pages 45` (passed to `JobScraper(max_pages=...)`, no env var), `--max-results 500`.
+- Lock: `scraper.lock` held for the whole run (cron runs skip). Does not start while the lock is
+  held or `deploy.pending` names a live worker: it waits (`--poll`, default 60 s; `--no-wait` exits 1).
+  After taking the lock it looks at `deploy.pending` again and lets go if a deploy queued meanwhile.
+  Released on exit, Ctrl-C, SIGTERM and errors, only if the PID is still ours. A deploy that
+  arrives while it runs waits (never forced; notified after `DEPLOY_WAIT_TIMEOUT`, 36 h).
+- Reuses the lock helpers of `scripts/backfill_apply_type.py`; delays are untouched.
+- Covered by `tests/test_backfill_search.py` (pipeline mocked, no HTTP).
 
 ### Backfill apply_type (one-off)
 `scripts/backfill_apply_type.py` re-fetches the job page of recently analyzed rows with
