@@ -157,6 +157,21 @@ jobs, the template's `max_results`, or `SEARCH_MAX_PAGES`. Each page is saved as
 `search_runs.pages_fetched` and `hit_page_limit` (1 = stopped at `SEARCH_MAX_PAGES` with more
 results left; a warning is logged) record what happened.
 
+**How much does the page limit leave out?** Every search run records whether it stopped at
+`SEARCH_MAX_PAGES` with the last page still full. Read-only report per search over the last days:
+
+```bash
+venv/bin/python -m scripts.search_coverage            # last 7 days
+venv/bin/python -m scripts.search_coverage --days 30
+```
+
+It shows runs, how many stopped at the limit (and the share), the average and maximum jobs found, the
+average new jobs and pages, and a lower bound of the jobs left out (one more page of 10 per run at
+the limit; the real number is higher). Searches at the limit in 25% or more of their runs are
+flagged `*`: for those, raise `SEARCH_MAX_PAGES` in `.env` (read at every run, no restart). Each extra
+page costs one more request per search and run, plus one detail request per new job.
+
+
 ### Seniority ("Hide above my level")
 
 LinkedIn no longer enforces the experience-level search filter (`f_E`), so many results are
