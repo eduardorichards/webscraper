@@ -103,6 +103,7 @@ Job Scraper/
 │   ├── backfill_apply_type.py   # One-off apply_type backfill (fetches LinkedIn)
 │   ├── rescore_jobs.py          # Re-score stored descriptions (no fetching)
 │   ├── backfill_search.py       # Deep search backfill (longer window, more pages), lock-aware
+│   ├── search_coverage.py       # Read-only report: how often searches hit the page limit
 │   ├── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
 │   └── migrate.py               # Apply pending schema migrations (run by deploy.sh)
 ├── utils/
@@ -131,6 +132,7 @@ Job Scraper/
     ├── test_web_app.py          # Web UI filters, chips, presentation, applications API
     │                            # (Flask test client)
     ├── test_backfill_apply_type.py # Backfill selection, no-overwrite, lock (HTTP mocked)
+    ├── test_search_coverage.py  # Page-limit coverage report (temp DB)
     ├── test_backfill_search.py  # Deep search backfill: options, lock, waits for scraper / deploy
     ├── test_pagination.py       # "See more jobs" pagination, 429, search_runs pages (HTTP mocked)
     ├── test_job_ids.py          # 10-digit job ID extraction/validation
@@ -278,6 +280,9 @@ twice, `"<Group> AR"` (location Argentina, `remote` False) and `"<Group> LATAM"`
   last one. If LinkedIn shrinks them, pagination just stops early.
 - `hit_page_limit = 1` means the last allowed page was still full: results were left
   unfetched (logged as a warning). Raise `SEARCH_MAX_PAGES` if it's frequent.
+  `python -m scripts.search_coverage [--days 7]` (read-only) shows per search how often that
+  happens and a lower bound of the jobs left out (10 per run at the limit); searches at the limit in
+  25% or more of their runs are flagged. Covered by `tests/test_search_coverage.py`.
 
 ### Seniority (`config/settings.py`)
 - LinkedIn no longer enforces `f_E` (~52% of results are Mid-Senior since Aug 2026).
