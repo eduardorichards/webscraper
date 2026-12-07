@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 from config.env import DB_PATH
 from config.settings import TARGET_SENIORITY_LEVELS
-from utils import db_migrations
+from utils import db_migrations, summary_cache
 from utils.aggregators import load_aggregators
 from utils.companies import load_companies
 from utils.job_keys import LINKEDIN, LINKEDIN_JOB_BASE_URL, LINKEDIN_KEY_SQL, SOURCES  # noqa: F401
@@ -14,6 +14,12 @@ from utils.time_utils import utc_now_iso
 
 
 class SQLiteStorage:
+    # While job_summary_cache has no rows although there are jobs, the unique
+    # list reads the view instead (right after the migration that created the
+    # table). The tests turn this off: a writer that forgot to refresh the cache
+    # must fail them, not pass through the view.
+    SUMMARY_VIEW_FALLBACK = True
+
     def __init__(self, db_file=None, aggregators_file=None, companies_file=None,
                  ensure_schema=True):
         if db_file is None:
@@ -49,7 +55,8 @@ class SQLiteStorage:
     def migrate(self, allow_heavy=False, migrations=None):
         """Apply the pending migrations, then refresh the views and sync the
         aggregator / company lists (these three come from the code and the
-        JSON files, so they are redone every time this runs, not versioned).
+        JSON files, so they are redone every time this runs, not versioned),
+        and rebuild the job list table (utils/summary_cache.py) from the data.
 
         Run by the deploy (scripts/migrate.py) and for a version-0 database.
         Returns the versions applied. Heavy migrations need allow_heavy=True
@@ -65,6 +72,7 @@ class SQLiteStorage:
                 self._refresh_views(cursor)
                 self._sync_aggregators(cursor)
                 self._sync_companies(cursor)
+                summary_cache.rebuild(cursor)
                 cursor.execute("COMMIT")
             except Exception:
                 cursor.execute("ROLLBACK")
@@ -482,6 +490,8 @@ class SQLiteStorage:
             match_result.scoring_version,
             match_result.posted_at,
         ))
+        # Same transaction: the list never shows a job without its new analysis
+        summary_cache.refresh_jobs(cursor, [match_result.linkedin_job_id])
 
         conn.commit()
         conn.close()
@@ -591,7 +601,7 @@ class SQLiteStorage:
         "(v.linkedin_job_id IN (SELECT linkedin_job_id FROM applications)"
         " OR IFNULL((v.title, v.company) IN ("
         "SELECT s.title, s.company FROM applications a"
-        " JOIN job_searches s ON s.linkedin_job_id = a.linkedin_job_id), 0))"
+        " CROSS JOIN job_searches s ON s.linkedin_job_id = a.linkedin_job_id), 0))"
     )
     # "Under 25 applicants": 'under' qualifier, or a historical 25 with no
     # qualifier (the old parser stored "Be among the first 25" that way)
@@ -612,15 +622,20 @@ class SQLiteStorage:
                                hide_above_level=False, search=None,
                                employment_types=None, max_score=None,
                                min_match=None, keywords=None, under_25=False,
-                               applied='all', source=None, hide_reviewed=False):
+                               applied='all', source=None, hide_reviewed=False,
+                               use_cache=False):
         """Build the WHERE clause and bound params shared by summary queries.
 
-        The view must be aliased `v`. List filters (employment_types,
-        keywords) match any of their values; an empty list is no filter.
+        The view (or job_summary_cache, with use_cache) must be aliased `v`.
+        List filters (employment_types, keywords) match any of their values;
+        an empty list is no filter.
         hide_reviewed hides jobs a scheduled run already finished with
         (job_reviews status not in REVIEW_RETRY_STATUSES).
         """
-        clauses = ["weighted_score >= ?"]
+        # The cache holds every row of the group; the unique list shows the
+        # first MAX_PER_GROUP (what job_summary_unique does)
+        clauses = [f"group_rank <= {summary_cache.MAX_PER_GROUP}"] if use_cache else []
+        clauses.append("weighted_score >= ?")
         params = [min_score]
 
         if max_score is not None:
@@ -696,7 +711,7 @@ class SQLiteStorage:
                 clauses.append(
                     f"(seniority_level IS NULL OR seniority_level NOT IN ({placeholders}))")
                 params.extend(self.ABOVE_TARGET_LEVELS)
-            clauses.append("NOT title_above_level(title)")
+            clauses.append("title_above = 0" if use_cache else "NOT title_above_level(title)")
 
         if applied == 'hide':
             clauses.append(f"NOT {self._APPLIED_SQL}")
@@ -734,10 +749,32 @@ class SQLiteStorage:
                              deterministic=True)
         return conn
 
+    def _summary_source(self, conn, unique, cache=None):
+        """(relation, columns, use_cache) a summary query reads from.
+
+        The unique list reads job_summary_cache. It falls back to the view
+        while the cache has no rows although there are jobs (just after the
+        migration that created it, before the first rebuild), or if the table
+        is missing; `cache=False` forces the view (tests compare the two).
+        """
+        if not unique:
+            return "job_summary", "*", False
+        if cache is not False:
+            try:
+                has_rows = conn.execute(
+                    f"SELECT EXISTS(SELECT 1 FROM {summary_cache.TABLE})").fetchone()[0]
+                if has_rows or cache or not self.SUMMARY_VIEW_FALLBACK or not conn.execute(
+                        "SELECT EXISTS(SELECT 1 FROM job_posts)").fetchone()[0]:
+                    return summary_cache.TABLE, ", ".join(summary_cache.COLUMNS), True
+            except sqlite3.OperationalError:  # No such table
+                pass
+        return "job_summary_unique", "*", False
+
     def get_job_summary(self, limit=None, unique=False, page=1, per_page=50,
                         sort=DEFAULT_SORT, direction=DEFAULT_DIRECTION,
-                        **filters):
-        """Get one page of the job summary view.
+                        cache=None, **filters):
+        """Get one page of the job summary (unique=True: at most 2 rows per
+        title and company, read from job_summary_cache).
 
         filters: keyword arguments of _build_summary_filters (days defaults
         to 7). per_page=None disables pagination (all matching rows, or
@@ -747,8 +784,8 @@ class SQLiteStorage:
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
 
-        view_name = "job_summary_unique" if unique else "job_summary"
-        where, params = self._build_summary_filters(**filters)
+        relation, columns, use_cache = self._summary_source(conn, unique, cache)
+        where, params = self._build_summary_filters(use_cache=use_cache, **filters)
 
         if sort not in self.SORT_COLUMNS or direction not in self.SORT_DIRECTIONS:
             sort, direction = self.DEFAULT_SORT, self.DEFAULT_DIRECTION
@@ -756,7 +793,7 @@ class SQLiteStorage:
         dir_sql = self.SORT_DIRECTIONS[direction]
 
         # NULLs always last; linkedin_job_id as tiebreaker keeps pages stable
-        query = (f"SELECT * FROM {view_name} v{where}"
+        query = (f"SELECT {columns} FROM {relation} v{where}"
                  f" ORDER BY {col} IS NULL, {col} {dir_sql},"
                  f" linkedin_job_id {dir_sql}")
 
@@ -774,18 +811,38 @@ class SQLiteStorage:
 
         return [dict(row) for row in rows]
 
-    def count_job_summary(self, unique=False, **filters):
-        """Count rows of the job summary view matching the given filters."""
+    def count_job_summary(self, unique=False, cache=None, **filters):
+        """Count rows of the job summary matching the given filters."""
         conn = self._connect_summary()
         cursor = conn.cursor()
 
-        view_name = "job_summary_unique" if unique else "job_summary"
-        where, params = self._build_summary_filters(**filters)
+        relation, _, use_cache = self._summary_source(conn, unique, cache)
+        where, params = self._build_summary_filters(use_cache=use_cache, **filters)
 
-        cursor.execute(f"SELECT COUNT(*) FROM {view_name} v{where}", params)
+        cursor.execute(f"SELECT COUNT(*) FROM {relation} v{where}", params)
         total = cursor.fetchone()[0]
         conn.close()
         return total
+
+    def refresh_job_summary(self, job_ids=None):
+        """Bring job_summary_cache up to date: the rows of `job_ids`, or all of
+        it (a rebuild, ~1 s on 100k jobs) when None. Call it after anything
+        that writes job_posts (or changes a job's title / company) outside
+        save_job_analysis, which does it itself."""
+        conn = sqlite3.connect(self.db_file, isolation_level=None)
+        cursor = conn.cursor()
+        try:
+            cursor.execute("BEGIN IMMEDIATE")
+            if job_ids is None:
+                summary_cache.rebuild(cursor)
+            else:
+                summary_cache.refresh_jobs(cursor, job_ids)
+            cursor.execute("COMMIT")
+        except Exception:
+            cursor.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
 
     def get_employment_types(self):
         """Distinct non-empty job_posts.employment_type values, sorted."""

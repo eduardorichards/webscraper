@@ -58,6 +58,7 @@ class TestJobSummaryPagination(unittest.TestCase):
             )
         conn.commit()
         conn.close()
+        self.storage.refresh_job_summary()  # The job list reads the cache
 
     def _ids(self, jobs):
         return [j['linkedin_job_id'] for j in jobs]
@@ -174,6 +175,7 @@ class TestJobSummaryPagination(unittest.TestCase):
                      " WHERE CAST(linkedin_job_id AS INTEGER) % 3 = 1")
         conn.commit()
         conn.close()
+        self.storage.refresh_job_summary()  # The job list reads the cache
 
     def test_apply_type_filter(self):
         self._set_apply_types()
@@ -249,6 +251,7 @@ class TestResultFilters(unittest.TestCase):
                 (job_id, score, match, kws, emp, count, qualifier, 'x' * 600))
         conn.commit()
         conn.close()
+        self.storage.refresh_job_summary()  # The job list reads the cache
 
     def tearDown(self):
         os.remove(self.db_path)

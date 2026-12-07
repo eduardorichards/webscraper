@@ -255,6 +255,7 @@ All timestamps are UTC ISO-8601 text with seconds and a `Z` suffix, e.g. `2026-1
 | `search_runs` | search template execution | `template_name`, `keywords`, `location`, `started_at`, `finished_at`, `jobs_found`, `new_jobs`, `status` (`ok` / `error`), `error`, `pages_fetched`, `hit_page_limit` |
 | `job_searches` | search result (a job found by a search; the same job can appear many times) | `linkedin_job_id`, `title`, `company`, `location`, `company_url`, `search_*`, `scraped_at`, `search_run_id`, `source`, `job_url` |
 | `job_posts` | job (details from the job page + keyword analysis) | `linkedin_job_id` (unique), `description`, `applicant_count`, `applicant_count_qualifier`, `apply_type`, `apply_url`, `seniority_level`, `date_time`, `posted_at`, `scraped_at`, `weighted_score`, `matched_keywords`, `scoring_version`, ... |
+| `job_summary_cache` | job shown by the list (derived: rebuilt from `job_posts` + `job_searches` at every deploy and kept current by the writers) | the columns of the `job_summary` views, plus `group_rank` and `title_above` |
 | `blacklisted_companies` | company hidden in the web UI | `company`, `added_at` |
 | `aggregator_companies` | aggregator company (synced from `config/aggregators.json`) | `company`, `category`, `reason` |
 | `applications` | job I applied to (managed in the UI) | `linkedin_job_id` (primary key), `applied_on`, `notes`, `created_at`, `updated_at` |
@@ -263,6 +264,11 @@ All timestamps are UTC ISO-8601 text with seconds and a `Z` suffix, e.g. `2026-1
 - `linkedin_job_id` is the job key for every source: the numeric LinkedIn ID, or
   `greenhouse:<slug>:<id>` / `lever:<slug>:<id>` / `ashby:<slug>:<id>` for ATS jobs
   (helpers in `utils/job_keys.py`). `job_searches.source` is NULL for LinkedIn.
+- The job list and `/api/shortlist` read `job_summary_cache`, a table with the rows of the
+  deduplicated `job_summary_unique` view (at most 2 per title and company, lowest applicant count
+  first) precomputed and indexed: the view recomputes the whole history on every query (~0.45 s on
+  100k jobs, twice per page). The deploy rebuilds it and the writers keep it current; see
+  `utils/summary_cache.py`. Time the page with `python -m scripts.profile_web` (read-only).
 - The `job_summary` views show `COALESCE(posted_at, date_time)` as `date_time`: the posting
   date for ATS jobs, the analysis time for LinkedIn jobs.
 - `search_runs.new_jobs` counts jobs whose `linkedin_job_id` was not in `job_searches` before
@@ -325,7 +331,7 @@ param listed: `{"error": "invalid parameters", "invalid": {"limit": "..."}}`.
 
 Always applied (not configurable): hide blacklisted companies, hide aggregators, hide jobs
 above my level, and hide applied jobs, including postings with the same title and company as
-an applied job. Uses the deduplicated `job_summary_unique` view, like the web UI.
+an applied job. Reads the same deduplicated rows as the web UI (`job_summary_cache`).
 
 ```bash
 curl 'http://localhost:5000/api/shortlist?since=6h&min_score=30&limit=5'

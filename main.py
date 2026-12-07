@@ -156,6 +156,10 @@ def analyze_keywords(keywords=None, weights=None, skip_analyzed=True, top_n=20,
     # Run analysis
     results = matcher.analyze_jobs(skip_analyzed=skip_analyzed, since=since)
 
+    # Each analyzed job refreshed its own row of the job list table; this
+    # rebuild also picks up what changed without one (e.g. new search hits)
+    storage.refresh_job_summary()
+
     # Display results
     if results:
         matcher.display_results(results, top_n=top_n)
@@ -180,7 +184,10 @@ def collect_ats_jobs():
     from scraper.sources.ats_collector import collect_ats
 
     keyword_config = KeywordConfig(keywords=DEFAULT_KEYWORDS, weights=WEIGHTED_KEYWORDS)
-    return collect_ats(SQLiteStorage(), keyword_config)
+    storage = SQLiteStorage()
+    results = collect_ats(storage, keyword_config)
+    storage.refresh_job_summary()  # See analyze_keywords()
+    return results
 
 
 def parse_args(argv=None):

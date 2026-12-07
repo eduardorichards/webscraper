@@ -43,6 +43,7 @@ class ScheduleRunsTestCase(unittest.TestCase):
                          " 'external')", (job_id, _ago(minutes=10 + i), 50.0 - i))
         conn.commit()
         conn.close()
+        self.storage.refresh_job_summary()  # The job list reads the cache
 
         patcher = mock.patch.object(web_app, 'SQLiteStorage', TempStorage)
         patcher.start()

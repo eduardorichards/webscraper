@@ -293,6 +293,7 @@ class TestWebUiWithAts(AtsDbTestCase):
                      " apply_type) VALUES ('4000000001', ?, 30, 'external')", (_ago(minutes=30),))
         conn.commit()
         conn.close()
+        self.storage.refresh_job_summary()  # The job list reads the cache
 
         db_path, companies_file, aggregators_file = (
             self.db_path, self.companies_file, self.aggregators_file)
