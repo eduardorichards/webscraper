@@ -27,7 +27,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from config.env import LOG_DIR  # noqa: E402
 from scraper.core.detail_scraper import DetailScraper  # noqa: E402
 from utils.job_keys import job_url_for  # noqa: E402
-from utils.sqlite_storage import SQLiteStorage  # noqa: E402
+from utils.sqlite_storage import BUSY_TIMEOUT, SQLiteStorage  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,7 @@ def select_jobs(db_file, since='-3 days', min_score=0, limit=300):
     LinkedIn IDs only: the numeric-ID check leaves out ATS keys
     ('lever:<slug>:<id>'), which are saved with apply_type 'external' anyway.
     """
-    conn = sqlite3.connect(str(db_file))
+    conn = sqlite3.connect(str(db_file), timeout=BUSY_TIMEOUT)
     conn.row_factory = sqlite3.Row
     rows = conn.execute("""
         SELECT linkedin_job_id, date_time, weighted_score
@@ -153,7 +153,7 @@ def select_jobs(db_file, since='-3 days', min_score=0, limit=300):
 
 def update_apply_type(db_file, linkedin_job_id, apply_type, apply_url):
     """Set apply_type / apply_url unless another writer already set them."""
-    conn = sqlite3.connect(str(db_file))
+    conn = sqlite3.connect(str(db_file), timeout=BUSY_TIMEOUT)
     conn.execute("""
         UPDATE job_posts SET apply_type = ?, apply_url = ?
         WHERE linkedin_job_id = ? AND apply_type IS NULL

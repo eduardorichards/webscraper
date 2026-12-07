@@ -126,6 +126,7 @@ Job Scraper/
     ├── test_migrations.py       # Schema migration idempotency
     ├── test_summary_cache.py    # job_summary_cache == the views (filters, sorts), stays current
     ├── test_profile_web.py      # scripts/profile_web.py
+    ├── test_busy_timeout.py     # Writers wait for slow readers (60 s), every connect has a timeout
     ├── test_db_migrations.py    # schema_migrations: run once, heavy flag, behind/ahead, rollback
     ├── test_migrate_script.py   # scripts/migrate.py: exit codes, scraper lock, --status
     ├── test_search_runs.py      # search_runs tracking (HTTP mocked)
@@ -382,6 +383,14 @@ Rules for a new migration (append it, never edit or reorder a released one):
 - The views, `_sync_aggregators()` and `_sync_companies()` are not migrations: `migrate()` redoes
   them every time from the code and the JSON files (`SQLiteStorage(aggregators_file=...)`
   overrides the path, used by tests). Tests that rewrite those files call `storage.migrate()`.
+
+- **Lock waits**: every connection to the database waits up to `BUSY_TIMEOUT` (60 s,
+  `utils/db_migrations.py`) for a lock instead of SQLite's 5 s default. A writer can't commit while
+  a reader is reading, and from then on no new reader gets in; the old page's queries took seconds,
+  so with the default the deploy of the summary table failed with `database is locked` at the
+  migration's `COMMIT` (and `nothing was switched`). Any new `sqlite3.connect()` must pass
+  `timeout=BUSY_TIMEOUT` (`tests/test_busy_timeout.py` fails otherwise). WAL, which stops readers
+  and writers from blocking each other at all, is still pending (`TODO.md`).
 
 Running them: `python -m scripts.migrate` (`--status` to look, exit 0 ok / 1 failed / 2 heavy
 blocked). The deploy runs it after the backup and before the switch / restart, so a failed

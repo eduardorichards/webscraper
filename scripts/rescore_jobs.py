@@ -23,7 +23,7 @@ from config.keyword_settings import DEFAULT_KEYWORDS, WEIGHTED_KEYWORDS  # noqa:
 from scraper.analyzers.keyword_analyzer import KeywordAnalyzer  # noqa: E402
 from scraper.models.keyword_config import KeywordConfig  # noqa: E402
 from scraper.models.match_result import MatchResult  # noqa: E402
-from utils.sqlite_storage import SQLiteStorage  # noqa: E402
+from utils.sqlite_storage import BUSY_TIMEOUT, SQLiteStorage  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ def _selection(version, rescore_all):
 def count_pending(db_file, version, rescore_all=False):
     """Number of rows that would be re-scored."""
     where, params = _selection(version, rescore_all)
-    conn = sqlite3.connect(db_file)
+    conn = sqlite3.connect(db_file, timeout=BUSY_TIMEOUT)
     count = conn.execute(f"SELECT COUNT(*) FROM job_posts WHERE {where}", params).fetchone()[0]
     conn.close()
     return count
@@ -66,7 +66,7 @@ def rescore(db_file, keyword_config, rescore_all=False, limit=None, batch_size=B
     rescored = changed = 0
     last_rowid = 0
 
-    conn = sqlite3.connect(db_file, timeout=30)
+    conn = sqlite3.connect(db_file, timeout=BUSY_TIMEOUT)
     try:
         while limit is None or rescored < limit:
             size = batch_size if limit is None else min(batch_size, limit - rescored)
