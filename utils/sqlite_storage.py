@@ -13,6 +13,9 @@ from utils.seniority import levels_above, title_above_level
 from utils.time_utils import utc_now_iso
 
 
+BUSY_TIMEOUT = db_migrations.BUSY_TIMEOUT  # See there: every connection here waits this long for a lock
+
+
 class SQLiteStorage:
     # While job_summary_cache has no rows although there are jobs, the unique
     # list reads the view instead (right after the migration that created the
@@ -63,7 +66,7 @@ class SQLiteStorage:
         and the scraper idle.
         """
         self.db_file.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.db_file, isolation_level=None)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT, isolation_level=None)
         cursor = conn.cursor()
         try:
             applied = db_migrations.run_migrations(conn, migrations, allow_heavy)
@@ -193,7 +196,7 @@ class SQLiteStorage:
         query = "SELECT * FROM companies"
         if active_only:
             query += " WHERE active = 1"
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(query + " ORDER BY rowid").fetchall()
         conn.close()
@@ -202,7 +205,7 @@ class SQLiteStorage:
     def mark_company_checked(self, name, job_count):
         """Record when a company's board was last read and how many postings
         it returned (0 for errors and empty boards)."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.execute(
             "UPDATE companies SET last_checked_at = ?, last_job_count = ? WHERE name = ?",
             (utc_now_iso(), job_count, name))
@@ -211,7 +214,7 @@ class SQLiteStorage:
 
     def is_aggregator(self, company):
         """True if the company is in aggregator_companies."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         row = conn.execute("SELECT 1 FROM aggregator_companies WHERE company = ?",
                            (company,)).fetchone()
         conn.close()
@@ -219,7 +222,7 @@ class SQLiteStorage:
 
     def job_key_exists(self, key):
         """True if the key has a job_searches or a job_posts row."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         row = conn.execute(
             "SELECT 1 FROM job_searches WHERE linkedin_job_id = ?"
             " UNION ALL SELECT 1 FROM job_posts WHERE linkedin_job_id = ? LIMIT 1",
@@ -229,7 +232,7 @@ class SQLiteStorage:
 
     def add_ats_job(self, job, search_run_id=None, scraped_at=None):
         """Insert the job_searches row of an ATS posting (an AtsJob)."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.execute("""
             INSERT INTO job_searches (
                 linkedin_job_id, title, company, location, search_keywords,
@@ -244,7 +247,7 @@ class SQLiteStorage:
 
     def get_aggregator_companies(self):
         """Return [{'company', 'category', 'reason'}] sorted by company."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT company, category, reason FROM aggregator_companies"
@@ -258,7 +261,7 @@ class SQLiteStorage:
         status/finished_at stay NULL until finish_search_run() is called, so
         a row left that way means the run was interrupted.
         """
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO search_runs (template_name, keywords, location, started_at)
@@ -274,7 +277,7 @@ class SQLiteStorage:
         """Record the outcome of a search run ('ok' or 'error')."""
         if hit_page_limit is not None:
             hit_page_limit = int(bool(hit_page_limit))
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.execute("""
             UPDATE search_runs
             SET finished_at = ?, jobs_found = ?, new_jobs = ?, status = ?, error = ?,
@@ -287,7 +290,7 @@ class SQLiteStorage:
 
     def get_search_runs(self, limit=50):
         """Return the most recent search runs, newest first."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT * FROM search_runs ORDER BY id DESC LIMIT ?", (int(limit),)
@@ -309,7 +312,7 @@ class SQLiteStorage:
         if scraped_at is None:
             scraped_at = utc_now_iso()
 
-        conn = sqlite3.connect(self.db_file, isolation_level=None)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT, isolation_level=None)
         cursor = conn.cursor()
 
         # Count new IDs in the same transaction as the insert
@@ -360,7 +363,7 @@ class SQLiteStorage:
 
     def get_total_jobs(self):
         """Get total number of unique linkedin_job_ids in searches."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         cursor = conn.cursor()
 
         cursor.execute("SELECT COUNT(DISTINCT linkedin_job_id) FROM job_searches")
@@ -371,7 +374,7 @@ class SQLiteStorage:
 
     def get_stats(self):
         """Get statistics about stored jobs."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         cursor = conn.cursor()
 
         cursor.execute("SELECT COUNT(DISTINCT linkedin_job_id) FROM job_searches")
@@ -421,7 +424,7 @@ class SQLiteStorage:
         With exclude_aggregators (default), jobs from aggregator_companies are
         left out: their search hits are kept but their pages aren't fetched.
         """
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
 
@@ -450,14 +453,14 @@ class SQLiteStorage:
                       " AND (js.scraped_at IS NULL OR js.scraped_at < ?))")
             params.append(since)
         query += ")"
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         count = conn.execute(query, params).fetchone()[0]
         conn.close()
         return count
 
     def save_job_analysis(self, match_result):
         """Save or update job post analysis results."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         cursor = conn.cursor()
 
         matched_keywords_str = ','.join(match_result.matched_keywords)
@@ -499,7 +502,7 @@ class SQLiteStorage:
     def get_analyzed_jobs(self, min_score=0, min_keywords=0,
                           order_by='weighted_score DESC', limit=None):
         """Get analyzed jobs with optional filtering."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
 
@@ -541,7 +544,7 @@ class SQLiteStorage:
 
     def get_analysis_stats(self):
         """Get statistics about analyzed jobs."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         cursor = conn.cursor()
 
         cursor.execute("""
@@ -743,7 +746,7 @@ class SQLiteStorage:
 
     def _connect_summary(self):
         """Connection for summary queries, with the SQL functions they use."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.create_function("title_above_level", 1,
                              lambda title: int(title_above_level(title)),
                              deterministic=True)
@@ -829,7 +832,7 @@ class SQLiteStorage:
         it (a rebuild, ~1 s on 100k jobs) when None. Call it after anything
         that writes job_posts (or changes a job's title / company) outside
         save_job_analysis, which does it itself."""
-        conn = sqlite3.connect(self.db_file, isolation_level=None)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT, isolation_level=None)
         cursor = conn.cursor()
         try:
             cursor.execute("BEGIN IMMEDIATE")
@@ -846,7 +849,7 @@ class SQLiteStorage:
 
     def get_employment_types(self):
         """Distinct non-empty job_posts.employment_type values, sorted."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         rows = conn.execute(
             "SELECT DISTINCT employment_type FROM job_posts"
             " WHERE employment_type IS NOT NULL AND employment_type != ''"
@@ -860,7 +863,7 @@ class SQLiteStorage:
         if not job_ids:
             return {}
         placeholders = ", ".join("?" * len(job_ids))
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         rows = conn.execute(
             f"SELECT linkedin_job_id, SUBSTR(description, 1, ?) FROM job_posts"
             f" WHERE linkedin_job_id IN ({placeholders})",
@@ -901,7 +904,7 @@ class SQLiteStorage:
 
     def add_blacklisted_company(self, company):
         """Add a company to the blacklist (idempotent)."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         cursor = conn.cursor()
         cursor.execute(
             "INSERT OR IGNORE INTO blacklisted_companies (company) VALUES (?)",
@@ -912,7 +915,7 @@ class SQLiteStorage:
 
     def remove_blacklisted_company(self, company):
         """Remove a company from the blacklist."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         cursor = conn.cursor()
         cursor.execute(
             "DELETE FROM blacklisted_companies WHERE company = ?",
@@ -923,7 +926,7 @@ class SQLiteStorage:
 
     def get_blacklisted_companies(self):
         """Return a sorted list of blacklisted company names."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         cursor = conn.cursor()
         cursor.execute(
             "SELECT company FROM blacklisted_companies ORDER BY company ASC"
@@ -934,7 +937,7 @@ class SQLiteStorage:
 
     def job_post_exists(self, linkedin_job_id):
         """True if job_posts has a row for this ID."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         row = conn.execute("SELECT 1 FROM job_posts WHERE linkedin_job_id = ?",
                            (linkedin_job_id,)).fetchone()
         conn.close()
@@ -946,7 +949,7 @@ class SQLiteStorage:
         applied_on: 'YYYY-MM-DD' (a local date picked by the user).
         """
         now = utc_now_iso()
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.execute("""
             INSERT INTO applications
                 (linkedin_job_id, applied_on, notes, created_at, updated_at)
@@ -961,7 +964,7 @@ class SQLiteStorage:
 
     def remove_application(self, linkedin_job_id):
         """Unmark a job as applied."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.execute("DELETE FROM applications WHERE linkedin_job_id = ?",
                      (linkedin_job_id,))
         conn.commit()
@@ -969,7 +972,7 @@ class SQLiteStorage:
 
     def get_applications(self):
         """All applications, most recently applied first."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT linkedin_job_id, applied_on, notes, created_at, updated_at"
@@ -984,7 +987,7 @@ class SQLiteStorage:
         jobs that are applied (similar=False) or share (title, company) with
         an applied job (similar=True, applied_on of that job).
         """
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         own = {r[0]: (r[1], r[2]) for r in conn.execute(
             "SELECT linkedin_job_id, applied_on, notes FROM applications")}
         pairs = {}
@@ -1022,7 +1025,7 @@ class SQLiteStorage:
         are sequential, so it must have died.
         """
         now = utc_now_iso()
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         try:
             conn.execute(
                 "UPDATE schedule_runs SET status = 'interrupted', finished_at = ?"
@@ -1048,7 +1051,7 @@ class SQLiteStorage:
         """
         if status not in self.RUN_END_STATUSES:
             raise ValueError("invalid run status: %r" % (status,))
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         try:
             cursor = conn.execute(
                 "UPDATE schedule_runs SET status = ?, finished_at = ?, summary = ?"
@@ -1072,7 +1075,7 @@ class SQLiteStorage:
         return self._schedule_runs("", (), limit)
 
     def _schedule_runs(self, where, params, limit=None):
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.row_factory = sqlite3.Row
         try:
             query = ("SELECT id, name, started_at, window_from, finished_at, status,"
@@ -1098,7 +1101,7 @@ class SQLiteStorage:
         return runs
 
     def schedule_run_exists(self, run_id):
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         row = conn.execute("SELECT 1 FROM schedule_runs WHERE id = ?",
                            (run_id,)).fetchone()
         conn.close()
@@ -1113,7 +1116,7 @@ class SQLiteStorage:
         if status not in self.REVIEW_STATUSES:
             raise ValueError("invalid review status: %r" % (status,))
         now = utc_now_iso()
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         try:
             conn.execute("""
                 INSERT INTO job_reviews
@@ -1131,7 +1134,7 @@ class SQLiteStorage:
 
     def remove_job_review(self, linkedin_job_id):
         """Forget a job's review so it can show up in the shortlist again."""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.execute("DELETE FROM job_reviews WHERE linkedin_job_id = ?",
                      (linkedin_job_id,))
         conn.commit()
@@ -1147,7 +1150,7 @@ class SQLiteStorage:
             clauses.append("status = ?")
             params.append(status)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        conn = sqlite3.connect(self.db_file)
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT linkedin_job_id, status, reason, run_id, reviewed_at, updated_at"

@@ -36,6 +36,14 @@ from utils.time_utils import utc_now_iso
 
 Migration = namedtuple("Migration", "version name apply heavy")
 
+# Seconds a connection waits for a lock another connection holds (SQLite's default is 5).
+# A writer cannot commit while a reader is reading, and from then on no new reader gets in
+# until it has committed. The old web page's queries took seconds, so with the default a
+# deploy's migration failed with "database is locked" at its COMMIT (and the page's own
+# reads could fail while it waited). Waiting costs nothing when nothing is stuck: a lock is
+# only held for as long as a query or a commit takes.
+BUSY_TIMEOUT = 60
+
 
 class SchemaOutdated(RuntimeError):
     """The database is behind what this code needs and was not migrated."""
@@ -316,7 +324,7 @@ def current_version(db_file):
     Never creates the file."""
     if not Path(db_file).exists():
         return 0
-    conn = sqlite3.connect(str(db_file))
+    conn = sqlite3.connect(str(db_file), timeout=BUSY_TIMEOUT)
     try:
         return applied_version(conn)
     finally:
