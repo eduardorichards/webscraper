@@ -485,6 +485,25 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and every
      is still queued by then (a scraper run is in progress), the step ends with a warning and
      the deploy continues on the server by itself.
 
+### How a deploy works, end to end
+
+```
+PR merged to main
+  └─ CI: test (Python 3.8) ── deploy job: Tailscale + SSH (forced command: deploy.sh)
+       └─ deploy.sh (queue, returns at once; CI polls it)  ──►  detached worker on the server:
+            1. waits for the scraper lock (hours if needed; never forces), cron/backfill skip meanwhile
+            2. builds releases/<hash> (git archive + shared venv)            [Release directories]
+            3. backs up the database (SQLite backup API)                     [Database backups]
+            4. applies pending schema migrations                             [Database migrations]
+            5. repoints `current`, restarts job-scraper-web, /healthz + /    [Health check]
+            6. failed? points `current` back at the previous release         [Rollback]
+            7. Telegram message: ✅ deployed / ❌ rolled back / 🚨 down / ⏳ waiting [Notifications]
+```
+
+Everything after the SSH call happens on the server, so a long scraper run never times out CI.
+See the sections below for each step, "If something goes wrong" for the manual operations, and
+"Branch protection" for who can trigger all this.
+
 Deploys never overlap (concurrency group `deploy`, queued rather than cancelled). Pull requests,
 including those from forks, only run tests and get no secrets. Actions are pinned to commit
 SHAs, and Dependabot (`.github/dependabot.yml`) proposes updates weekly.
@@ -741,8 +760,7 @@ Not configured yet:
   ```json
   "grants": [{ "src": ["tag:ci"], "dst": ["<server>"], "ip": ["tcp:22"] }]
   ```
-- **Deployment branch rule**: restrict the `production` environment to the `main` branch
-  (Settings → Environments → production → Deployment branches).
+- **Deployment branch rule** and the rules for `main`: see "Branch protection" above.
 - **Source restriction on the deploy key**: prefix the `authorized_keys` line with
   `from="100.64.0.0/10",` so the key only works from Tailscale addresses.
 - **Host key pinning**: every runner is new, so `StrictHostKeyChecking=accept-new` trusts
@@ -751,12 +769,79 @@ Not configured yet:
   `DEPLOY_KNOWN_HOSTS` secret, write it to the known_hosts file, and switch to
   `StrictHostKeyChecking=yes`.
 
-### Manual deploy (fallback)
+### Branch protection
 
-If the workflow is unavailable, on the server:
+Every push to `main` deploys to production, so what can reach `main` is what can reach the
+server. Today (checked 2026-12-06) `main` has **no protection**: anyone with write access can push
+straight to it, force-push it or delete it, and the `production` environment accepts any branch.
+Recommended:
+
+**`main` (Settings → Rules → Rulesets → New branch ruleset, target the default branch):**
+
+| Rule | Setting | Why |
+|---|---|---|
+| Restrict deletions | on | `main` is what production runs |
+| Block force pushes | on | history is how `deploy.sh` fast-forwards and how rollbacks are traced |
+| Require a pull request before merging | on, **0 required approvals** (solo repo; use 1 with a team) | nothing deploys without going through CI on a PR |
+| Require status checks to pass | `test`, not "up to date with base" | a red or flaky `test` can't deploy; the `deploy` job is skipped on PRs, so it is not a required check |
+| Bypass list | empty (don't exempt admins) | if CI is broken, fix it through a PR; to hotfix in an emergency, disable the ruleset for a moment, not the habit |
+
+**`production` environment (Settings → Environments → production → Deployment branches and
+tags → Selected branches → `main`)**: only workflow runs on `main` can read the deploy secrets
+(this is the hardening listed below, and the one that matters if someone gets write access).
+Don't add "required reviewers": it would stop deploys from being hands-off.
+
+Also useful: Settings → General → "Automatically delete head branches" (the merged PR branches
+pile up otherwise).
+
+The same ruleset through the API (replace nothing; it applies to the default branch). Check the
+result in Settings → Rules afterwards:
+
 ```bash
-cd /home/edu/job-scraper && ./deploy.sh
+gh api -X POST repos/eduardorichards/webscraper/rulesets --input - <<'JSON'
+{
+  "name": "Protect main",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "bypass_actors": [],
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    { "type": "pull_request", "parameters": {
+        "required_approving_review_count": 0,
+        "dismiss_stale_reviews_on_push": false,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false } },
+    { "type": "required_status_checks", "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [ { "context": "test" } ] } }
+  ]
+}
+JSON
 ```
+
+With this on, work happens on a branch and a pull request (as in this repo's history), merged with
+the GitHub button; a plain `git push origin main` is rejected.
+
+### If something goes wrong
+
+All commands run on the server in `/home/edu/job-scraper`.
+
+| Situation | What to do |
+|---|---|
+| What is live? | `readlink current` (the release), `cat current/.commit`, `curl -s localhost:5000/healthz` (also shows `schema_version`), `cat data/logs/deploy.state` |
+| CI step says "still queued on the server" | Normal: a scraper run or backfill holds the lock. `tail -f data/logs/deploy.log`; cron runs log `Deploy pending ... skipping run` meanwhile. It deploys by itself when the run ends and Telegram says so |
+| CI or Tailscale can't reach the server | `./deploy.sh` on the server does the same thing (queues the deploy and returns); follow it with `cat data/logs/deploy.state` |
+| Deploy failed | The CI step and Telegram show why (`rolled back to <hash>, healthy` = nothing to do but fix the cause). Details in `data/logs/deploy.log`. Push the fix; that commit is deployed normally. `rm data/logs/deploy.state` retries the same commit |
+| 🚨 failed **and** not healthy | `sudo systemctl status job-scraper-web`, `sudo journalctl -u job-scraper-web -n 50 --no-pager`, then `./deploy.sh --rollback` (previous release) |
+| Bad release that passed the health check | `./deploy.sh --rollback`; it is not redeployed until `main` moves, so push a revert |
+| Bad data after a deploy or migration | Restore the pre-deploy backup ("Database backups"), with the web app stopped and no scraper running |
+| Worker killed or server rebooted mid-deploy | `deploy.pending` goes stale (its PID is gone): cron removes it and resumes, and the next `./deploy.sh` queues the deploy again |
+| No Telegram message | `./deploy.sh --notify-test`; check `.deploy-notify` ("Deploy notifications") |
+| Go back to the old in-place deploy | `rm .releases-enabled`, restore the old crontab lines and unit file ("Release directories") |
+| Stop deploys for a while | Settings → Actions → disable the workflow (or merge nothing); the server keeps running the live release |
 
 ## Known Limitations
 
