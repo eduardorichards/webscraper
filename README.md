@@ -424,6 +424,39 @@ It updates only `total_matches`, `weighted_score`, `matched_keywords`, `match_pe
 `scoring_version`, in batches of 500, and skips rows without a description. Re-running it is a
 no-op. ~100k rows take about 2–3 minutes.
 
+## Backfill searches (deep run)
+
+The hourly run looks at the last 2 hours and at most `SEARCH_MAX_PAGES` (4) pages per search.
+After the scraper was down, or after adding a search template, run the same templates over a longer
+window and many more pages, then the keyword analysis of what is new. It takes hours (up to
+templates × pages search requests, then one detail request per new job, with the usual delays):
+
+```bash
+venv/bin/python -m scripts.backfill_search --dry-run        # what it would do; no lock, no requests
+nohup venv/bin/python -m scripts.backfill_search > ~/backfill.log 2>&1 &
+venv/bin/python -m scripts.backfill_search --since 1m --max-pages 60 --max-results 800
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--since` | `1w` | time window of every search: `1h`, `2h`, `24`, `1w`, `1m` |
+| `--max-pages` | `45` | result pages per search (1-100; the hourly run uses `SEARCH_MAX_PAGES`) |
+| `--max-results` | `500` | results per search |
+| `--no-wait` | off | exit 1 instead of waiting for the lock or a deploy |
+| `--poll` | `60` | seconds between checks while waiting |
+| `--dry-run` | off | print the plan only |
+
+It holds the scraper lock (`LOG_DIR/scraper.lock`) for the whole run, so cron runs skip meanwhile.
+It does not start while another scraper run, backfill or migration holds the lock, **or while a
+deploy is waiting** (`deploy.pending`): it waits (logging why, once per change), and the deploy goes
+first. A deploy that arrives while it runs waits for it: it never forces, and it notifies after 36 h
+(`DEPLOY_WAIT_TIMEOUT`), which a ~18 h backfill doesn't reach. The lock is released on exit, Ctrl-C,
+SIGTERM and failures, and only if it is still ours. Delays are the normal ones (`SEARCH_*_DELAY`,
+`SCRAPE_*_DELAY`, batches, 429 waits): nothing here shortens them. On the server, in releases mode,
+run it from `current/` (`cd /home/edu/job-scraper/current && venv/bin/python -m scripts.backfill_search`).
+This replaces the hand-made `~/backfill.sh` (which exported `SEARCH_MAX_PAGES=45`, polled the
+lock and removed it on exit even when it wasn't its own).
+
 ## Backfill apply_type (one-off)
 `scripts/backfill_apply_type.py` re-fetches the job page of recently analyzed rows with
 `apply_type IS NULL` and sets only `apply_type` / `apply_url` (never description, scores or
