@@ -250,7 +250,8 @@ main.py --source ats → collect_ats_jobs() → collect_ats(storage, keyword_con
 ```
 main.py → analyze_keywords(since=<pipeline start>)
   → KeywordMatcher.analyze_jobs(since)
-    → SQLiteStorage.get_jobs_without_analysis() [LinkedIn IDs only; excludes aggregator_companies]
+    → SQLiteStorage.get_jobs_without_analysis() [LinkedIn IDs only, newest first (ID desc);
+                                                 excludes aggregator_companies]
     → log "Skipped N detail fetches for aggregator companies"
                                                 [count_skipped_aggregator_jobs(since)]
     → For each job:

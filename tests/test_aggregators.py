@@ -127,7 +127,22 @@ class TestDetailFetchSkip(_TempDbTest):
         self.assertEqual(ids, ["4000000001"])
         all_ids = [j["linkedin_job_id"] for j in
                    self.storage.get_jobs_without_analysis(exclude_aggregators=False)]
-        self.assertEqual(all_ids, ["4000000001", "4000000002", "4000000003", "4000000004"])
+        self.assertEqual(all_ids, ["4000000004", "4000000003", "4000000002", "4000000001"])
+
+    def test_queue_is_newest_first_and_old_junk_ids_go_last(self):
+        # The analysis stops after a time budget: the freshest IDs go first. IDs are
+        # compared as numbers (a short historical junk ID is not "bigger" as text)
+        conn = sqlite3.connect(self.db_path)
+        conn.executemany(
+            "INSERT INTO job_searches (linkedin_job_id, title, company, scraped_at)"
+            " VALUES (?, ?, ?, ?)",
+            [("9999", "Junk", "Acme", "2026-11-14T10:00:00Z"),
+             ("4000000009", "Newest", "Acme", "2026-11-14T14:00:00Z"),
+             ("3999999999", "Older", "Acme", "2026-11-14T09:00:00Z")])
+        conn.commit()
+        conn.close()
+        ids = [j["linkedin_job_id"] for j in self.storage.get_jobs_without_analysis()]
+        self.assertEqual(ids, ["4000000009", "4000000001", "3999999999", "9999"])
 
     def test_skipped_count(self):
         self.assertEqual(self.storage.count_skipped_aggregator_jobs(), 3)
