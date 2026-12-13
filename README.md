@@ -80,15 +80,26 @@ everything to `$LOG_DIR/cron.log`.
 
 ```bash
 crontab -e
-# LinkedIn searches + analysis, every hour:
-0 * * * * /home/edu/job-scraper/run_scraper.sh
+# LinkedIn searches, every hour:
+0 * * * * /home/edu/job-scraper/run_scraper.sh --phase search
+# Detail fetches + scoring of the jobs the searches found, every 15 minutes:
+*/15 * * * * /home/edu/job-scraper/run_scraper.sh --phase analyze
 # ATS boards (Greenhouse / Lever / Ashby), once a day:
 45 6 * * * /home/edu/job-scraper/run_scraper.sh --source ats
 ```
 
+**Why two LinkedIn lines.** The detail pages are slow (LinkedIn answers HTTP 429 on many of
+them and each costs a 60 s wait), so the analysis of a busy hour can last hours. In one run
+that blocked the next searches. `--phase search` and `--phase analyze` run separately, each with
+its own lock (`scraper.lock` for searches and ATS, `analysis.lock` for the analysis): a slow
+analysis never makes a search skip, and an analysis pass that is still running makes the next
+one skip. A pass stops before its next job after `ANALYSIS_MAX_MINUTES` (default 45) and the
+next pass continues, so a deploy waits at most that long. A bare `run_scraper.sh` (no
+arguments) still does both in one run, with no time limit, as before.
+
 The log lines include the arguments (`Starting scraper run (--source ats)` / `Scraper run
-finished (--source ats)`). Both kinds of run share the lock, so they never write to the
-database at the same time: a run that starts while another one holds the lock logs `Scraper
+finished (--source ats)`). Searches and ATS runs share `scraper.lock`, so they never write to
+the database at the same time: a run that starts while another one holds the lock logs `Scraper
 already running (PID …), skipping run (…)` and exits. Keep the ATS run away from `:00`, when
 the hourly LinkedIn run starts; a skipped ATS run only happens again the next day.
 
@@ -136,6 +147,7 @@ the project root (see `.env.example`). Without a `.env`, the defaults below appl
 | `SEARCH_MIN_DELAY` / `SEARCH_MAX_DELAY` | `2` / `4` | Random delay (s) between search templates and between result pages |
 | `SEARCH_MAX_PAGES` | `4` | Result pages per search template (1–100): first page + "See more jobs" pages |
 | `ATS_MIN_DELAY` / `ATS_MAX_DELAY` | `1` / `2` | Random delay (s) between companies with `--source ats` |
+| `ANALYSIS_MAX_MINUTES` | `45` | Time budget (min, 0 = no limit) of one `--phase analyze` pass; the rest waits for the next pass |
 
 Relative `DB_PATH` / `LOG_DIR` resolve from the project root. Empty or unset variables use
 the default; invalid values raise `ConfigError` at startup. Real environment variables take

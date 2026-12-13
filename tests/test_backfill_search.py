@@ -202,6 +202,19 @@ class TestWaiting(BackfillSearchTest):
         self.lock.unlink()
 
 
+    def test_wait_for_lock_needs_the_analysis_lock_too(self):
+        analysis = self.logs / "analysis.lock"
+        analysis.write_text("%d\n" % os.getpid())
+        with self.assertLogs(backfill_search.logger, "ERROR"):
+            self.assertFalse(wait_for_lock(self.lock, wait=False))
+        self.assertFalse(self.lock.exists())  # Gave back the scraper lock
+        analysis.unlink()
+        self.assertTrue(wait_for_lock(self.lock, wait=False))
+        self.assertTrue(self.lock.exists() and analysis.exists())
+        backfill_search.release_both(self.lock)
+        self.assertFalse(self.lock.exists() or analysis.exists())
+
+
 class TestArgsAndTemplates(unittest.TestCase):
 
     def _error(self, *args):

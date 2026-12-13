@@ -147,6 +147,8 @@ def load_settings(environ):
         # Delay between companies when reading ATS job boards (--source ats)
         "ATS_MIN_DELAY": ats_min,
         "ATS_MAX_DELAY": ats_max,
+        # Time budget of one `main.py --phase analyze` pass (0 = no limit)
+        "ANALYSIS_MAX_MINUTES": _int(environ, "ANALYSIS_MAX_MINUTES", 45, min_value=0),
     }
 
 
@@ -187,3 +189,4 @@ SEARCH_MAX_DELAY = _settings["SEARCH_MAX_DELAY"]
 SEARCH_MAX_PAGES = _settings["SEARCH_MAX_PAGES"]
 ATS_MIN_DELAY = _settings["ATS_MIN_DELAY"]
 ATS_MAX_DELAY = _settings["ATS_MAX_DELAY"]
+ANALYSIS_MAX_MINUTES = _settings["ANALYSIS_MAX_MINUTES"]

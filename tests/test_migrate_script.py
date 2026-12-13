@@ -80,6 +80,28 @@ class MigrateScriptTest(unittest.TestCase):
         self.assertFalse(self.lock.exists())  # And released
         self.assertEqual(self._version(), V + 1)
 
+    def test_heavy_migration_by_hand_holds_both_locks(self):
+        self._at_current_version()
+        analysis = self.lock.parent / 'analysis.lock'
+        seen = []
+        heavy = REAL + [Migration(V + 1, 'big_rewrite',
+                                     lambda cursor: seen.append((self.lock.exists(), analysis.exists())), True)]
+        code, out, _ = self._run('--allow-heavy', migrations=heavy)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(seen, [(True, True)])
+        self.assertFalse(self.lock.exists() or analysis.exists())
+
+    def test_heavy_migration_refuses_while_an_analysis_runs(self):
+        self._at_current_version()
+        analysis = self.lock.parent / 'analysis.lock'
+        analysis.write_text('%d\n' % os.getpid())  # Alive
+        code, _, err = self._run('--allow-heavy', migrations=HEAVY)
+        self.assertEqual(code, 2)
+        self.assertIn('MIGRATE_BLOCKED', err)
+        self.assertEqual(self._version(), V)
+        self.assertFalse(self.lock.exists())  # It did not keep the scraper lock either
+        self.assertEqual(analysis.read_text().strip(), str(os.getpid()))
+
     def test_heavy_migration_refuses_while_a_scraper_holds_the_lock(self):
         self._at_current_version()
         self.lock.write_text('%d\n' % os.getpid())  # Alive

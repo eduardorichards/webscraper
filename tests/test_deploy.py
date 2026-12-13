@@ -211,6 +211,14 @@ class DeployCase(unittest.TestCase):
         sleeper.wait()
         (self.logs / "scraper.lock").unlink()
 
+    def _hold_analysis_lock(self):
+        """Simulate a running analysis (`main.py --phase analyze`, its own lock)."""
+        sleeper = subprocess.Popen(["sleep", "60"])
+        self.sleepers.append(sleeper)
+        self.logs.mkdir(exist_ok=True)
+        (self.logs / "analysis.lock").write_text("%d\n" % sleeper.pid)
+        return sleeper
+
     def _kill_sleepers(self):
         for sleeper in self.sleepers:
             if sleeper.poll() is None:
@@ -334,6 +342,48 @@ class TestDeploy(DeployCase):
         self.assertEqual(code, DEPLOYED, out)
         self.assertNotEqual(self._head(self.app), before)
         self.assertEqual(self._restarts(), ["restart job-scraper-web"])
+
+    def test_waits_for_a_running_analysis_too(self):
+        # The analysis has its own lock; the deploy needs both before touching anything
+        sleeper = self._hold_analysis_lock()
+        self._push_commit(app_file="x\n")
+        before = self._head(self.app)
+
+        code, _ = self._entry()
+        self.assertEqual(code, IN_PROGRESS)
+        self.assertTrue(self._wait_for(lambda: (self.logs / "deploy.pending").exists()))
+        # It holds the scraper lock meanwhile, so no search starts under its feet
+        self.assertTrue(self._wait_for(lambda: (self.logs / "scraper.lock").exists()))
+        time.sleep(1)
+
+        code, out = self._entry()
+        self.assertEqual(code, IN_PROGRESS, out)
+        self.assertIn("waiting for analysis run (PID %d)" % sleeper.pid, out)
+        self.assertEqual(self._head(self.app), before)
+        self.assertEqual(self._restarts(), [])
+        self.assertEqual((self.logs / "analysis.lock").read_text().strip(), str(sleeper.pid))
+
+        sleeper.terminate()
+        sleeper.wait()
+        (self.logs / "analysis.lock").unlink()
+        code, out = self._wait_done()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertNotEqual(self._head(self.app), before)
+        # Both locks are gone once it is done
+        self.assertFalse((self.logs / "scraper.lock").exists())
+        self.assertFalse((self.logs / "analysis.lock").exists())
+
+    def test_replaces_stale_analysis_lock(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.logs.mkdir(exist_ok=True)
+        (self.logs / "analysis.lock").write_text("%d\n" % dead.pid)
+        self._push_commit(app_file="x\n")
+        self._entry()
+        code, out = self._wait_done()
+        self.assertEqual(code, DEPLOYED, out)
+        self.assertIn("Stale lock file (PID %d), removing." % dead.pid, self._log())
+        self.assertFalse((self.logs / "analysis.lock").exists())
 
     def test_replaces_stale_scraper_lock(self):
         self.logs.mkdir()

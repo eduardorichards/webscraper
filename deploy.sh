@@ -11,8 +11,9 @@
 #   - Last deploy of this commit failed -> prints the log tail, exit 1. It is
 #     not retried until main moves (or the state file is removed).
 #   - Otherwise it queues the deploy: a detached worker (`deploy.sh --worker`,
-#     started by this script only) waits for the scraper to finish, takes
-#     scraper.lock so no run starts meanwhile, backs up the database
+#     started by this script only) waits for the scraper and for the analysis
+#     (`main.py --phase analyze`) to finish, takes scraper.lock and analysis.lock
+#     so no run starts meanwhile, backs up the database
 #     (scripts/backup_db.py), applies pending schema migrations
 #     (scripts/migrate.py), deploys, and checks /healthz and /. If anything
 #     fails after the pull, it puts the previous commit back (and its
@@ -23,7 +24,7 @@
 # DEPLOY_WAIT_TIMEOUT it only notifies, once, and keeps waiting.
 #
 # State files live in LOG_DIR: deploy.state, deploy.pending, deploy.worker.pid,
-# deploy.log (all next to scraper.lock).
+# deploy.log (all next to scraper.lock and analysis.lock).
 #
 # Everything lives in functions and the script exits on the same line that
 # calls main(): bash reads scripts incrementally, and `git pull` may rewrite
@@ -42,7 +43,7 @@ WAIT_POLL="${DEPLOY_WAIT_POLL:-30}"          # seconds between scraper lock chec
 WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-129600}" # 36 h: longer than a backfill (~18 h)
 SYSTEMCTL="${DEPLOY_SYSTEMCTL:-sudo -n systemctl}"  # -n: fail instead of prompting
 BACKUP_CMD="${DEPLOY_BACKUP_CMD:-venv/bin/python -m scripts.backup_db}"
-# We hold scraper.lock here, so heavy migrations may run (--assume-idle)
+# We hold scraper.lock and analysis.lock here, so heavy migrations may run (--assume-idle)
 MIGRATE_CMD="${DEPLOY_MIGRATE_CMD:-venv/bin/python -m scripts.migrate --allow-heavy --assume-idle}"
 # Telegram settings: KEY=value lines in this file (outside git, mode 600), see README
 NOTIFY_FILE="${DEPLOY_NOTIFY_FILE:-}"            # default: $APP_DIR/.deploy-notify
@@ -53,6 +54,7 @@ KEEP_RELEASES="${DEPLOY_KEEP_RELEASES:-5}"
 SCRIPT_PATH=""
 LOG_DIR=""
 LOCK_FILE=""
+ANALYSIS_LOCK_FILE=""
 PENDING_FILE=""
 WORKER_PID_FILE=""
 STATE_FILE=""
@@ -127,6 +129,7 @@ init_paths() {
     esac
     LOG_DIR="$log_dir"
     LOCK_FILE="$LOG_DIR/scraper.lock"
+    ANALYSIS_LOCK_FILE="$LOG_DIR/analysis.lock"
     PENDING_FILE="$LOG_DIR/deploy.pending"
     WORKER_PID_FILE="$LOG_DIR/deploy.worker.pid"
     STATE_FILE="$LOG_DIR/deploy.state"
@@ -241,40 +244,58 @@ claim_worker() {
     return 1
 }
 
-# Wait for the scraper lock (a cron run or a backfill) and take it, in the
-# same PID format run_scraper.sh uses. Never gives up and never steals a live lock.
-acquire_scraper_lock() {
+# Wait for a lock file (a cron run or a backfill) and take it, in the same PID
+# format run_scraper.sh uses. Never gives up and never steals a live lock.
+# $1: lock file, $2: who holds it ("the scraper", "the analysis"), $3: what to
+# call the lock in messages ("scraper", "analysis").
+acquire_lock_file() {
+    local lock_file="$1" who="$2" name="$3"
     local start=$SECONDS notified=0 holder last_holder=""
     while true; do
-        if (set -o noclobber; echo "$$" > "$LOCK_FILE") 2>/dev/null; then
+        if (set -o noclobber; echo "$$" > "$lock_file") 2>/dev/null; then
             return 0
         fi
         holder=""
-        { read -r holder < "$LOCK_FILE"; } 2>/dev/null || true
+        { read -r holder < "$lock_file"; } 2>/dev/null || true
         if [ -z "$holder" ]; then
             :  # Being written right now, or gone: look again
         elif kill -0 "$holder" 2>/dev/null; then
             if [ "$holder" != "$last_holder" ]; then
                 last_holder="$holder"
-                log "Waiting for the scraper (PID $holder) to finish"
-                write_state pending "$(state_get target)" "waiting for scraper run (PID $holder) to finish"
+                log "Waiting for $who (PID $holder) to finish"
+                write_state pending "$(state_get target)" "waiting for $name run (PID $holder) to finish"
             fi
         else
             log "Stale lock file (PID $holder), removing."
-            rm -f "$LOCK_FILE"
+            rm -f "$lock_file"
             continue
         fi
         if [ "$notified" -eq 0 ] && [ $((SECONDS - start)) -ge "$WAIT_TIMEOUT" ]; then
             notified=1
             log "Still waiting after ${WAIT_TIMEOUT}s; the deploy stays pending."
-            notify "⏳ Deploy of $(state_get target | cut -c1-7) is still pending after ${WAIT_TIMEOUT}s: the scraper lock is held (PID ${holder:-?}). It will deploy when the run ends."
+            notify "⏳ Deploy of $(state_get target | cut -c1-7) is still pending after ${WAIT_TIMEOUT}s: the $name lock is held (PID ${holder:-?}). It will deploy when the run ends."
         fi
         sleep "$WAIT_POLL"
     done
 }
 
+# The scraper lock first and the analysis lock second, always: scripts/backfill_apply_type.py
+# (acquire_both) takes them in the same order, so nobody waits for someone who waits for them.
+acquire_scraper_lock() {
+    acquire_lock_file "$LOCK_FILE" "the scraper" "scraper"
+}
+
+acquire_analysis_lock() {
+    acquire_lock_file "$ANALYSIS_LOCK_FILE" "the analysis" "analysis"
+}
+
 worker_cleanup() {
     local holder=""
+    { read -r holder < "$ANALYSIS_LOCK_FILE"; } 2>/dev/null || true
+    if [ "$holder" = "$$" ]; then
+        rm -f "$ANALYSIS_LOCK_FILE"
+    fi
+    holder=""
     { read -r holder < "$LOCK_FILE"; } 2>/dev/null || true
     if [ "$holder" = "$$" ]; then
         rm -f "$LOCK_FILE"
@@ -715,6 +736,7 @@ worker() {
     log "Deploy worker started (PID $$, target $(state_get target | cut -c1-7))"
 
     acquire_scraper_lock
+    acquire_analysis_lock
     write_state running "$(state_get target)" "deploying"
     log "Deploying"
 

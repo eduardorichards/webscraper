@@ -14,8 +14,10 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 FAKE_MAIN = textwrap.dedent("""\
-    import json, sys
+    import json, os, sys
     print("FAKE_MAIN_ARGS=" + json.dumps(sys.argv[1:]))
+    locks = sorted(n for n in os.listdir(os.environ["LOG_DIR"]) if n.endswith(".lock"))
+    print("FAKE_MAIN_LOCKS=" + ",".join(locks))
 """)
 
 
@@ -97,6 +99,60 @@ class TestRunScraper(unittest.TestCase):
         log = self._run("--source", "ats")
         self.assertIn("Stale lock file found, removing.", log)
         self.assertIn('FAKE_MAIN_ARGS=["--source", "ats"]', log)
+
+    # --- the analysis phase has its own lock (analysis.lock) ---
+
+    def test_analyze_phase_takes_its_own_lock_and_releases_it(self):
+        log = self._run("--phase", "analyze")
+        self.assertIn('FAKE_MAIN_ARGS=["--phase", "analyze"]', log)
+        self.assertIn("FAKE_MAIN_LOCKS=analysis.lock\n", log)  # Not scraper.lock
+        self.assertIn("- Starting scraper run (--phase analyze)\n", log)
+        self.assertFalse((self.log_dir / "analysis.lock").exists())
+        self.assertFalse((self.log_dir / "scraper.lock").exists())
+
+    def test_phase_equals_form_also_uses_the_analysis_lock(self):
+        log = self._run("--phase=analyze")
+        self.assertIn("FAKE_MAIN_LOCKS=analysis.lock\n", log)
+
+    def test_search_phase_and_default_use_the_scraper_lock(self):
+        for args in (("--phase", "search"), ()):
+            with self.subTest(args=args):
+                log = self._run(*args)
+                self.assertIn("FAKE_MAIN_LOCKS=scraper.lock\n", log)
+                self.assertFalse((self.log_dir / "scraper.lock").exists())
+
+    def test_analysis_runs_while_a_search_holds_the_scraper_lock(self):
+        # The point of the split: a long search never blocks the analysis
+        self.log_dir.mkdir()
+        (self.log_dir / "scraper.lock").write_text("%d\n" % os.getpid())
+        log = self._run("--phase", "analyze")
+        self.assertIn("FAKE_MAIN_LOCKS=analysis.lock,scraper.lock\n", log)
+        self.assertNotIn("skipping", log)
+        self.assertEqual((self.log_dir / "scraper.lock").read_text().strip(), str(os.getpid()))
+
+    def test_search_runs_while_the_analysis_holds_its_lock(self):
+        # ... and a slow analysis never makes a search skip
+        self.log_dir.mkdir()
+        (self.log_dir / "analysis.lock").write_text("%d\n" % os.getpid())
+        log = self._run("--phase", "search")
+        self.assertIn('FAKE_MAIN_ARGS=["--phase", "search"]', log)
+        self.assertNotIn("skipping", log)
+        self.assertEqual((self.log_dir / "analysis.lock").read_text().strip(), str(os.getpid()))
+
+    def test_a_running_analysis_makes_the_next_analysis_skip(self):
+        self.log_dir.mkdir()
+        (self.log_dir / "analysis.lock").write_text("%d\n" % os.getpid())
+        log = self._run("--phase", "analyze")
+        self.assertIn("Scraper already running (PID %d), skipping run (--phase analyze)."
+                      % os.getpid(), log)
+        self.assertNotIn("FAKE_MAIN_ARGS", log)
+
+    def test_pending_deploy_skips_the_analysis_too(self):
+        self.log_dir.mkdir()
+        (self.log_dir / "deploy.pending").write_text("%d 2026-12-06T10:00:00Z\n" % os.getpid())
+        log = self._run("--phase", "analyze")
+        self.assertIn("Deploy pending (PID %d), skipping run (--phase analyze)." % os.getpid(), log)
+        self.assertFalse((self.log_dir / "analysis.lock").exists())
 
 
 if __name__ == "__main__":

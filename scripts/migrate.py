@@ -77,15 +77,15 @@ def main(argv=None, lock_path=LOCK_FILE, migrations=None):
 
     locked = False
     if heavy and not args.assume_idle:
-        # The same lock as run_scraper.sh and the backfill
+        # The same locks as run_scraper.sh and the backfill (searches and analysis)
         from scripts.backfill_apply_type import (
-            LockHeld, acquire_lock, deploy_pending_pid)
+            LockHeld, acquire_both, deploy_pending_pid)
         pending_pid = deploy_pending_pid(lock_path)
         if pending_pid is not None:
             print(f"MIGRATE_BLOCKED a deploy is pending (PID {pending_pid})", file=sys.stderr)
             return EXIT_HEAVY_BLOCKED
         try:
-            acquire_lock(lock_path)
+            acquire_both(lock_path)
         except LockHeld as e:
             print(f"MIGRATE_BLOCKED {e}", file=sys.stderr)
             return EXIT_HEAVY_BLOCKED
@@ -100,8 +100,8 @@ def main(argv=None, lock_path=LOCK_FILE, migrations=None):
         return EXIT_FAILED
     finally:
         if locked:
-            from scripts.backfill_apply_type import release_lock
-            release_lock(lock_path)
+            from scripts.backfill_apply_type import release_both
+            release_both(lock_path)
 
     version = storage.schema_version()
     if applied:
