@@ -1,5 +1,6 @@
 """Orchestrator for keyword matching workflow."""
 import logging
+import time
 
 from utils.job_keys import job_url_for
 from utils.time_utils import utc_now_iso
@@ -20,7 +21,7 @@ class KeywordMatcher:
         self.detail_scraper = DetailScraper()
         self.analyzer = KeywordAnalyzer(keyword_config)
 
-    def analyze_jobs(self, skip_analyzed=True, since=None):
+    def analyze_jobs(self, skip_analyzed=True, since=None, max_minutes=None):
         """
         Analyze jobs for keyword matches.
 
@@ -31,6 +32,8 @@ class KeywordMatcher:
             skip_analyzed: Skip jobs that already have analysis (default True)
             since: UTC ISO timestamp; count skipped aggregator jobs first seen
                 at or after it (default: all pending ones)
+            max_minutes: stop before the next job once this many minutes have
+                passed (default: no limit); the rest is picked up by the next run
 
         Returns:
             list[MatchResult]: Results sorted by weighted_score descending
@@ -49,8 +52,15 @@ class KeywordMatcher:
         print(f"   Keywords: {', '.join(self.keyword_config.keywords[:5])}{'...' if len(self.keyword_config.keywords) > 5 else ''}")
 
         results = []
+        deadline = time.monotonic() + max_minutes * 60 if max_minutes else None
 
         for i, job in enumerate(jobs):
+            if deadline is not None and time.monotonic() >= deadline:
+                logger.info(
+                    "Analysis time budget (%s min) reached: %d of %d jobs done, "
+                    "the rest waits for the next pass",
+                    max_minutes, i, len(jobs))
+                break
             linkedin_job_id = job['linkedin_job_id']
             # get_jobs_without_analysis() only returns LinkedIn IDs
             job_url = job_url_for(linkedin_job_id)

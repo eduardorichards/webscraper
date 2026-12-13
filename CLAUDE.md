@@ -13,6 +13,10 @@ python main.py
 ```bash
 # ATS boards only (Greenhouse / Lever / Ashby, config/companies.json); no LinkedIn requests
 python main.py --source ats
+
+# LinkedIn in two parts (the cron setup, see "Cron"): searches only / analysis only
+python main.py --phase search
+python main.py --phase analyze     # stops before its next job after ANALYSIS_MAX_MINUTES
 ```
 `--source linkedin` is the default (the pipeline above, unchanged). Meant to run daily from
 cron via `run_scraper.sh --source ats` (see "Cron").
@@ -62,6 +66,7 @@ cron via `run_scraper.sh --source ats` (see "Cron").
 | `SEARCH_MIN_DELAY` / `SEARCH_MAX_DELAY` | `2` / `4` | Random delay (s) between search templates and between result pages |
 | `SEARCH_MAX_PAGES` | `4` | Result pages per search template (1–100): first page + "See more jobs" pages |
 | `ATS_MIN_DELAY` / `ATS_MAX_DELAY` | `1` / `2` | Random delay (s) between companies with `--source ats` |
+| `ANALYSIS_MAX_MINUTES` | `45` | Time budget (min, 0 = no limit) of one `--phase analyze` pass |
 
 Relative `DB_PATH` / `LOG_DIR` resolve from the project root. Empty or unset variables use
 the default; invalid values raise `ConfigError` at startup. Real environment variables take
@@ -126,7 +131,7 @@ Job Scraper/
 │   └── time_utils.py            # utc_now_iso() timestamp helper
 ├── data/
 │   ├── database/jobs_master.db  # SQLite database
-│   └── logs/                    # scraper.log, cron.log, scraper.lock
+│   └── logs/                    # scraper.log, cron.log, scraper.lock, analysis.lock
 └── tests/
     ├── test_scraper.py          # Unit tests
     ├── test_sqlite_storage.py   # Storage tests
@@ -944,7 +949,8 @@ Paths below are under `LOG_DIR` (default `data/logs`); level set by `LOG_LEVEL`.
   with `Search requests: N requests, M rate limited (429, X%), Retry-After values: ...` and
   `Detail requests: ...`; each 429 logs its `Retry-After`. Compare the share before changing the
   pace (`SCRAPE_*_DELAY`) or the retry wait.
-- `data/logs/scraper.lock` — PID lock file to prevent overlapping cron runs
+- `data/logs/scraper.lock`, `analysis.lock` — PID lock files to prevent overlapping cron runs
+  (searches / ATS, and the analysis phase)
 - `data/logs/deploy.*` — deploy queue state and log (see "Server Deployment")
 
 ## Known Limitations
@@ -1070,11 +1076,12 @@ mkdir -p data/database data/logs
 cp .env.example .env   # optional; edit to override defaults
 ```
 
-### Cron (hourly scraper, daily ATS boards)
+### Cron (hourly searches, analysis every 15 min, daily ATS boards)
 ```bash
 crontab -e
 # Add:
-0 * * * * /home/edu/job-scraper/current/run_scraper.sh
+0 * * * * /home/edu/job-scraper/current/run_scraper.sh --phase search
+*/15 * * * * /home/edu/job-scraper/current/run_scraper.sh --phase analyze
 # ATS boards (Greenhouse / Lever / Ashby), once a day:
 45 6 * * * /home/edu/job-scraper/current/run_scraper.sh --source ats
 # (releases mode; before the switch the path is /home/edu/job-scraper/run_scraper.sh)
@@ -1084,7 +1091,20 @@ crontab -e
 and skip lines include the arguments, e.g. `Starting scraper run (--source ats)`; runs without
 arguments log as before.
 
-LinkedIn and ATS runs share `scraper.lock`, so they never write to SQLite at the same time:
+**Two locks.** `--phase analyze` (one detail request per new job, ~80% of it waiting out HTTP 429s,
+so a busy hour took 2-5 h) has its own `analysis.lock`; searches and ATS runs use `scraper.lock`.
+A slow analysis never makes a search skip, and one that is still running makes the next
+`*/15` call skip. Each pass stops before its next job after `ANALYSIS_MAX_MINUTES` (45) and the
+next pass picks up the rest (jobs without a `job_posts` row). Everything that must run alone
+takes both locks, always `scraper.lock` first and `analysis.lock` second: `deploy.sh` (the
+worker waits for both), `scripts/migrate.py` (heavy, by hand), `scripts/backfill_search.py` and
+`scripts/backfill_apply_type.py` (`acquire_both()` / `release_both()` in
+`scripts/backfill_apply_type.py`). `analysis.lock` sits next to `scraper.lock` and uses the same
+PID format; `deploy.pending` makes both phases skip. A bare `run_scraper.sh` / `main.py` still does
+search + analysis in one run under `scraper.lock` (no time limit), so the old cron line keeps
+working until the crontab is changed.
+
+LinkedIn (searches) and ATS runs share `scraper.lock`, so they never write to SQLite at the same time:
 whichever starts while the other holds the lock logs `Scraper already running (PID …),
 skipping run (…)` and exits. Schedule the ATS run away from `:00` (an hourly LinkedIn run
 usually takes several minutes; `:45` leaves room). A skipped ATS run waits for the next day,

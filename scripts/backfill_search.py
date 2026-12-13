@@ -38,7 +38,7 @@ from config.env import LOG_DIR, SEARCH_MAX_DELAY, SEARCH_MIN_DELAY  # noqa: E402
 from config.settings import SEARCH_TEMPLATES, TIME_POSTED_MAPPING  # noqa: E402
 from scraper import JobScraper  # noqa: E402
 from scripts.backfill_apply_type import (  # noqa: E402
-    LockHeld, acquire_lock, deploy_pending_pid, release_lock)
+    LockHeld, acquire_both, deploy_pending_pid, release_both)
 from utils.time_utils import utc_now_iso  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -96,7 +96,7 @@ def build_templates(since, max_results, templates=None):
 
 
 def wait_for_lock(lock_path, wait=True, poll=60, sleep=time.sleep):
-    """Take the scraper lock once nobody holds it and no deploy is pending.
+    """Take the scraper and analysis locks once nobody holds them and no deploy is pending.
 
     Returns True with the lock taken. With wait=False returns False instead of
     waiting. A deploy that queues between taking the lock and the next look
@@ -110,14 +110,14 @@ def wait_for_lock(lock_path, wait=True, poll=60, sleep=time.sleep):
             reason = ("a deploy is pending", pending)
         else:
             try:
-                acquire_lock(lock_path)
+                acquire_both(lock_path)  # It searches and analyzes: nothing else may run
             except LockHeld as e:
-                reason = ("the scraper lock is held", e.pid)
+                reason = ("the scraper or analysis lock is held", e.pid)
             else:
                 pending = deploy_pending_pid(lock_path)
                 if pending is None:
                     return True
-                release_lock(lock_path)
+                release_both(lock_path)
                 reason = ("a deploy is pending", pending)
         if not wait:
             logger.error("Not starting: %s (PID %s).", *reason)
@@ -164,7 +164,7 @@ def main(argv=None, lock_path=LOCK_FILE, sleep=time.sleep):
         logger.exception("Backfill failed")
         return 1
     finally:
-        release_lock(lock_path)
+        release_both(lock_path)
     return 0
 
 

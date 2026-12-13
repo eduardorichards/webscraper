@@ -8,7 +8,8 @@ import time
 import random
 from logging.handlers import RotatingFileHandler
 
-from config.env import LOG_DIR, LOG_LEVEL, SEARCH_MIN_DELAY, SEARCH_MAX_DELAY
+from config.env import (ANALYSIS_MAX_MINUTES, LOG_DIR, LOG_LEVEL, SEARCH_MIN_DELAY,
+                        SEARCH_MAX_DELAY)
 from scraper import JobScraper, SearchConfig
 from scraper.models.keyword_config import KeywordConfig
 from scraper.core.keyword_matcher import KeywordMatcher
@@ -117,7 +118,7 @@ def multiple_search(templates=None, scraper=None):
 
 
 def analyze_keywords(keywords=None, weights=None, skip_analyzed=True, top_n=20,
-                     since=None):
+                     since=None, max_minutes=None):
     """
     Analyze stored jobs for keyword matches.
 
@@ -130,6 +131,8 @@ def analyze_keywords(keywords=None, weights=None, skip_analyzed=True, top_n=20,
         top_n: Number of top results to display
         since: UTC ISO timestamp; the skipped aggregator fetches logged are
             those first seen at or after it (default: all pending ones)
+        max_minutes: time budget of the pass (default: no limit), see
+            KeywordMatcher.analyze_jobs()
     """
     from config.keyword_settings import DEFAULT_KEYWORDS, WEIGHTED_KEYWORDS
 
@@ -155,7 +158,8 @@ def analyze_keywords(keywords=None, weights=None, skip_analyzed=True, top_n=20,
     matcher = KeywordMatcher(storage, keyword_config)
 
     # Run analysis
-    results = matcher.analyze_jobs(skip_analyzed=skip_analyzed, since=since)
+    results = matcher.analyze_jobs(skip_analyzed=skip_analyzed, since=since,
+                                   max_minutes=max_minutes)
 
     # Each analyzed job refreshed its own row of the job list table; this
     # rebuild also picks up what changed without one (e.g. new search hits)
@@ -197,7 +201,36 @@ def parse_args(argv=None):
         "--source", choices=("linkedin", "ats"), default="linkedin",
         help="linkedin (default): LinkedIn searches + keyword analysis; "
              "ats: only the Greenhouse/Lever/Ashby boards in config/companies.json")
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--phase", choices=("all", "search", "analyze"), default="all",
+        help="with --source linkedin: all (default) = searches then analysis in one run; "
+             "search = only the searches; analyze = only the detail fetches and scoring "
+             "of jobs found earlier, within ANALYSIS_MAX_MINUTES")
+    args = parser.parse_args(argv)
+    if args.source == "ats" and args.phase != "all":
+        parser.error("--phase only applies to --source linkedin")
+    return args
+
+
+def run(args):
+    """Do what the command line asked for (see parse_args)."""
+    if args.source == "ats":
+        collect_ats_jobs()
+        return
+
+    run_started_at = utc_now_iso()
+
+    if args.phase in ("all", "search"):
+        # Run batch job search
+        multiple_search()
+
+    if args.phase == "analyze":
+        # Detail fetches are slow (429 waits): a time budget keeps a pass short,
+        # the next one continues
+        analyze_keywords(max_minutes=ANALYSIS_MAX_MINUTES or None)
+    elif args.phase == "all":
+        # Analyze existing jobs for keywords
+        analyze_keywords(since=run_started_at)
 
 
 if __name__ == "__main__":
@@ -206,16 +239,7 @@ if __name__ == "__main__":
     logger = logging.getLogger()
 
     try:
-        if args.source == "ats":
-            collect_ats_jobs()
-        else:
-            run_started_at = utc_now_iso()
-
-            # Run batch job search
-            multiple_search()
-
-            # Analyze existing jobs for keywords
-            analyze_keywords(since=run_started_at)
+        run(args)
     except Exception:
         logger.exception("Scraper failed with an error")
         raise

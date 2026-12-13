@@ -310,6 +310,35 @@ class TestLock(BackfillTestCase):
         self.assertEqual(seen, [str(os.getpid())])
         self.assertFalse(self.lock_path.exists())
 
+    def test_holds_both_locks_during_the_run(self):
+        self._insert('4000000001')
+        seen = []
+        analysis = self.lock_path.with_name('analysis.lock')
+
+        def fake_get(url, **kwargs):
+            seen.append((self.lock_path.exists(), analysis.exists()))
+            return _response(url, html=EASY_APPLY_HTML)
+
+        with mock.patch('scraper.core.detail_scraper.requests.Session.get', side_effect=fake_get), \
+                redirect_stdout(StringIO()):
+            main([], db_file=self.db_path, lock_path=self.lock_path)
+        self.assertEqual(seen, [(True, True)])
+        self.assertFalse(self.lock_path.exists() or analysis.exists())
+
+    def test_does_not_start_while_the_analysis_runs(self):
+        # The analysis fetches job pages too: two fetchers would double the 429s
+        self._insert('4000000001')
+        analysis = self.lock_path.with_name('analysis.lock')
+        analysis.parent.mkdir(parents=True, exist_ok=True)
+        analysis.write_text(f"{os.getpid()}\n")
+        with mock.patch('scraper.core.detail_scraper.requests.Session.get') as get, \
+                redirect_stdout(StringIO()):
+            code = main([], db_file=self.db_path, lock_path=self.lock_path)
+        self.assertEqual(code, 1)
+        get.assert_not_called()
+        self.assertFalse(self.lock_path.exists())  # Gave back the scraper lock
+        self.assertEqual(analysis.read_text().strip(), str(os.getpid()))
+
     def test_acquire_raises_when_held(self):
         self.lock_path.parent.mkdir(parents=True)
         self.lock_path.write_text(f"{os.getpid()}\n")

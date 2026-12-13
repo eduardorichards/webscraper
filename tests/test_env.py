@@ -37,6 +37,7 @@ class TestDefaults(unittest.TestCase):
             "SEARCH_MAX_PAGES": 4,
             "ATS_MIN_DELAY": 1,
             "ATS_MAX_DELAY": 2,
+            "ANALYSIS_MAX_MINUTES": 45,
         })
 
     def test_empty_values_use_defaults(self):
@@ -110,6 +111,10 @@ class TestOverrides(unittest.TestCase):
         self.assertEqual(settings["SEARCH_MAX_DELAY"], 3)
         self.assertEqual(settings["SEARCH_MAX_PAGES"], 1)
 
+    def test_analysis_time_budget(self):
+        self.assertEqual(load_settings({"ANALYSIS_MAX_MINUTES": "20"})["ANALYSIS_MAX_MINUTES"], 20)
+        self.assertEqual(load_settings({"ANALYSIS_MAX_MINUTES": "0"})["ANALYSIS_MAX_MINUTES"], 0)
+
 
 class TestInvalidValues(unittest.TestCase):
     """Invalid values raise ConfigError naming the variable"""
@@ -145,6 +150,11 @@ class TestInvalidValues(unittest.TestCase):
 
     def test_zero_batch_size(self):
         self.assertConfigError({"BATCH_SIZE": "0"}, "BATCH_SIZE", ">= 1")
+
+    def test_negative_analysis_budget(self):
+        self.assertConfigError({"ANALYSIS_MAX_MINUTES": "-1"}, "ANALYSIS_MAX_MINUTES", ">= 0")
+        self.assertConfigError({"ANALYSIS_MAX_MINUTES": "soon"},
+                               "ANALYSIS_MAX_MINUTES must be an integer")
 
     def test_zero_backup_keep(self):
         self.assertConfigError({"BACKUP_KEEP": "0"}, "BACKUP_KEEP", ">= 1")

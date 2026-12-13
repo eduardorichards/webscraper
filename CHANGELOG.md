@@ -6,6 +6,14 @@ when there is one, say what changed and why, and mention anything that needs act
 
 ## Unreleased
 
+- Search and analysis can run as two cron jobs: `main.py --phase search` (hourly) and
+  `--phase analyze` (every 15 min), each with its own lock (`scraper.lock`, `analysis.lock`), so a
+  slow analysis (detail pages wait out HTTP 429s: runs of 2-5 h, next searches skipped) never
+  blocks a search. `--phase analyze` stops before its next job after `ANALYSIS_MAX_MINUTES`
+  (default 45; the next pass continues). `deploy.sh`, `scripts/migrate.py` and both backfills take
+  both locks (scraper first). A bare `main.py` / `run_scraper.sh` still does both phases in one
+  run, so nothing changes until the crontab is edited. **After the deploy: edit the server
+  crontab** (README "Scheduling (cron)").
 - Rate-limit diagnostics: each run now logs, in `scraper.log`, a summary of its requests and how
   many got a 429 (`Search requests: ...` at the end of the search, `Detail requests: ...` at the
   end of the analysis), plus the `Retry-After` of every 429 and all the headers of the first one.

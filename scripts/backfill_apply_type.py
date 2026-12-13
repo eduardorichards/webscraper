@@ -5,7 +5,7 @@ DetailScraper (same headers, delays, batch pauses and 429 retries) and updates
 only apply_type / apply_url. Closed jobs, pages without a marker and failed
 fetches stay NULL, so a later run picks them up again.
 
-Takes the same lock as run_scraper.sh (LOG_DIR/scraper.lock), so it never runs
+Takes the same locks as run_scraper.sh (LOG_DIR/scraper.lock and analysis.lock), so it never runs
 at the same time as the hourly scraper (which skips its run while this holds it).
 
 Usage:
@@ -128,6 +128,32 @@ def release_lock(lock_path):
             pass
 
 
+def analysis_lock_for(lock_path):
+    """The analysis lock (`main.py --phase analyze`) sits next to the scraper lock."""
+    return Path(lock_path).with_name("analysis.lock")
+
+
+def acquire_both(lock_path):
+    """Take the scraper lock and then the analysis lock (always in this order,
+    like deploy.sh, so two takers can't wait for each other).
+
+    For everything that must run alone: a backfill, a heavy migration by hand.
+    Raises LockHeld, holding neither lock, if a live process has either.
+    """
+    acquire_lock(lock_path)
+    try:
+        acquire_lock(analysis_lock_for(lock_path))
+    except LockHeld:
+        release_lock(lock_path)
+        raise
+
+
+def release_both(lock_path):
+    """Release the analysis lock and then the scraper lock (only ours)."""
+    release_lock(analysis_lock_for(lock_path))
+    release_lock(lock_path)
+
+
 def select_jobs(db_file, since='-3 days', min_score=0, limit=300):
     """Rows still missing apply_type, analyzed within `since`, newest first.
 
@@ -242,7 +268,7 @@ def main(argv=None, db_file=None, lock_path=LOCK_FILE, scraper=None):
         return 1
 
     try:
-        acquire_lock(lock_path)
+        acquire_both(lock_path)  # It fetches job pages, like the analysis does
     except LockHeld as e:
         logger.error("%s", e)
         return 1
@@ -252,7 +278,7 @@ def main(argv=None, db_file=None, lock_path=LOCK_FILE, scraper=None):
         logger.info("Backfilling apply_type for %d jobs", len(jobs))
         counts, completed = backfill(db_file, jobs, scraper)
     finally:
-        release_lock(lock_path)
+        release_both(lock_path)
 
     logger.info("Summary: %s", " / ".join(f"{k}={counts[k]}" for k in OUTCOMES))
     return 0 if completed else 1
