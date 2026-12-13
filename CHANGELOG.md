@@ -6,20 +6,25 @@ when there is one, say what changed and why, and mention anything that needs act
 
 ## Unreleased
 
-- Search and analysis can run as two cron jobs: `main.py --phase search` (hourly) and
+- The analysis queue is newest first (numeric `linkedin_job_id` descending; it was ascending, so
+  oldest first). With the time budget per pass, a backlog no longer keeps the freshest postings
+  waiting. No action on deploy.
+
+## 2026-12-13
+
+- #17 Search and analysis can run as two cron jobs: `main.py --phase search` (hourly) and
   `--phase analyze` (every 15 min), each with its own lock (`scraper.lock`, `analysis.lock`), so a
   slow analysis (detail pages wait out HTTP 429s: runs of 2-5 h, next searches skipped) never
   blocks a search. `--phase analyze` stops before its next job after `ANALYSIS_MAX_MINUTES`
   (default 45; the next pass continues). `deploy.sh`, `scripts/migrate.py` and both backfills take
   both locks (scraper first). A bare `main.py` / `run_scraper.sh` still does both phases in one
-  run, so nothing changes until the crontab is edited. **After the deploy: edit the server
-  crontab** (README "Scheduling (cron)").
-- Rate-limit diagnostics: each run now logs, in `scraper.log`, a summary of its requests and how
+  run. Server crontab switched to the two lines on 2026-12-13.
+- #16 Rate-limit diagnostics: each run logs, in `scraper.log`, a summary of its requests and how
   many got a 429 (`Search requests: ...` at the end of the search, `Detail requests: ...` at the
-  end of the analysis), plus the `Retry-After` of every 429 and all the headers of the first one.
-  Detail pages and searches now use one `requests.Session` (keep-alive, cookies), and the detail
+  end of the analysis), plus the `Retry-After` of every 429 (LinkedIn sends none) and all the
+  headers of the first one. Searches and detail pages use one `requests.Session`, and the detail
   scraper keeps one User-Agent per run instead of a random one per request. The pace and the
-  60 s retry wait are unchanged, so the before / after of the 429 share is clean.
+  60 s retry wait are unchanged.
 - #15 Mid-Senior is now a target level: searches request `f_E` 1-4 and "Hide above my level" hides
   only Director / Executive by the seniority field (Senior / Lead titles are still hidden by title).
   Production: more jobs shown and shortlisted, more detail requests.

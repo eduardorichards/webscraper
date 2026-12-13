@@ -421,6 +421,11 @@ class SQLiteStorage:
         Get distinct linkedin_job_ids that haven't been analyzed yet.
         Returns max 2 per (title, company) pair to avoid analyzing excessive duplicates.
 
+        Newest first: LinkedIn IDs grow with time, so the numeric ID, descending, puts
+        the freshest postings (the ones worth applying to) ahead of a backlog. The
+        analysis stops after ANALYSIS_MAX_MINUTES per pass, and the rest waits. Old IDs
+        that are not 10 digits (historical junk) sort last.
+
         With exclude_aggregators (default), jobs from aggregator_companies are
         left out: their search hits are kept but their pages aren't fetched.
         """
@@ -431,7 +436,7 @@ class SQLiteStorage:
         query = self._PENDING_JOBS_SQL
         if exclude_aggregators:
             query += f" AND NOT {self._AGGREGATOR_CLAUSE}"
-        cursor.execute(query + " ORDER BY uj.linkedin_job_id ASC")
+        cursor.execute(query + " ORDER BY CAST(uj.linkedin_job_id AS INTEGER) DESC")
 
         rows = cursor.fetchall()
         conn.close()
