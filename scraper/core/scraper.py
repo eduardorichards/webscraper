@@ -14,6 +14,7 @@ from config.env import (
     SEARCH_MIN_DELAY,
 )
 from config.settings import DEFAULT_HEADERS, SEARCH_FIRST_PAGE_SIZE, SEARCH_MORE_PAGE_SIZE
+from utils.http_diagnostics import RequestStats
 from utils.sqlite_storage import SQLiteStorage
 from utils.time_utils import utc_now_iso
 
@@ -29,6 +30,9 @@ class JobScraper:
         self.url_builder = LinkedInURLBuilder()
         self.linkedin_extractor = LinkedInExtractor()
         self.headers = DEFAULT_HEADERS
+        self.session = requests.Session()
+        self.session.headers.update(self.headers)
+        self.stats = RequestStats('Search requests')
         self.sqlite_storage = sqlite_storage or SQLiteStorage()
         self.max_pages = max_pages or SEARCH_MAX_PAGES
         self._reset_run_stats()
@@ -123,8 +127,8 @@ class JobScraper:
         """Get and parse page content, retrying after HTTP 429."""
         try:
             for attempt in range(MAX_RETRIES + 1):
-                response = requests.get(url, headers=self.headers,
-                                        timeout=REQUEST_TIMEOUT)
+                response = self.session.get(url, timeout=REQUEST_TIMEOUT)
+                self.stats.record(response)
                 if response.status_code != 429 or attempt == MAX_RETRIES:
                     break
                 logger.warning(

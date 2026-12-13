@@ -104,6 +104,7 @@ def multiple_search(templates=None, scraper=None):
 
     # Show final statistics
     logger.info(f"BATCH SEARCH COMPLETE - Total jobs found: {total_jobs_found}")
+    logger.info(scraper.stats.summary())
 
     # Show DB statistics
     stats = scraper.sqlite_storage.get_stats()

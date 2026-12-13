@@ -940,6 +940,10 @@ Defaults below; all configurable via env (`SCRAPE_*_DELAY`, `BATCH_*`, `RETRY_DE
 Paths below are under `LOG_DIR` (default `data/logs`); level set by `LOG_LEVEL`.
 - `data/logs/scraper.log` — `RotatingFileHandler`, 5 MB max, 7 backups. Also mirrors to stdout.
 - `data/logs/cron.log` — stdout/stderr captured from cron runs via `run_scraper.sh`
+- 429 diagnostics (`utils/http_diagnostics.py`): `scraper.log` ends the search and the analysis
+  with `Search requests: N requests, M rate limited (429, X%), Retry-After values: ...` and
+  `Detail requests: ...`; each 429 logs its `Retry-After`. Compare the share before changing the
+  pace (`SCRAPE_*_DELAY`) or the retry wait.
 - `data/logs/scraper.lock` — PID lock file to prevent overlapping cron runs
 - `data/logs/deploy.*` — deploy queue state and log (see "Server Deployment")
 

@@ -65,7 +65,7 @@ class TestSearchRuns(unittest.TestCase):
 
     def _run(self, templates, responses):
         """Run multiple_search with requests.get returning `responses` in order."""
-        with mock.patch('scraper.core.scraper.requests.get',
+        with mock.patch('scraper.core.scraper.requests.Session.get',
                         side_effect=responses) as get, \
                 mock.patch('main.time.sleep'), \
                 redirect_stdout(StringIO()), \
@@ -136,7 +136,7 @@ class TestSearchRuns(unittest.TestCase):
         self.assertEqual(templates[0]["name"], "A")
 
     def test_connection_error_is_recorded(self):
-        with mock.patch('scraper.core.scraper.requests.get',
+        with mock.patch('scraper.core.scraper.requests.Session.get',
                         side_effect=requests.exceptions.ConnectionError("boom")), \
                 mock.patch('main.time.sleep'), \
                 redirect_stdout(StringIO()), \

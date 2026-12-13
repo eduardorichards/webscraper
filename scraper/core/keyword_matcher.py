@@ -96,6 +96,7 @@ class KeywordMatcher:
         results.sort(key=lambda r: r.weighted_score, reverse=True)
 
         print(f"\n✅ Analysis complete! {len(results)} jobs analyzed.")
+        logger.info(self.detail_scraper.stats.summary())
 
         return results
 
