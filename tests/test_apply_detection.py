@@ -84,7 +84,7 @@ class TestScrapeJobDetails(unittest.TestCase):
     def _scrape(self, html, final_url):
         response = mock.Mock(status_code=200, content=html.encode('utf-8'), url=final_url)
         scraper = DetailScraper()
-        with mock.patch('scraper.core.detail_scraper.requests.get', return_value=response), \
+        with mock.patch('scraper.core.detail_scraper.requests.Session.get', return_value=response), \
                 mock.patch.object(scraper, '_apply_rate_limiting'), \
                 redirect_stdout(StringIO()):
             return scraper.scrape_job_details('https://www.linkedin.com/jobs/view/1/')

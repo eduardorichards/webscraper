@@ -116,7 +116,7 @@ class TestPagination(unittest.TestCase):
         logger = logging.getLogger('scraper')
         logger.addHandler(handler)
         self.addCleanup(logger.removeHandler, handler)
-        with mock.patch('scraper.core.scraper.requests.get',
+        with mock.patch('scraper.core.scraper.requests.Session.get',
                         side_effect=responses) as get, \
                 mock.patch('scraper.core.scraper.time.sleep') as sleep, \
                 redirect_stdout(StringIO()):
@@ -222,7 +222,7 @@ class TestPagination(unittest.TestCase):
     def test_later_page_failure_keeps_earlier_pages(self):
         full = SEARCH_FIRST_PAGE_SIZE
         scraper = JobScraper(sqlite_storage=self.storage, max_pages=4)
-        with mock.patch('scraper.core.scraper.requests.get', side_effect=[
+        with mock.patch('scraper.core.scraper.requests.Session.get', side_effect=[
                     _response(_ids(0, full)),
                     _response([], status=503)]), \
                 mock.patch('scraper.core.scraper.time.sleep'), \
@@ -265,7 +265,7 @@ class TestSearchRunPagination(unittest.TestCase):
             _response([], status=503),
         ]
         scraper = JobScraper(sqlite_storage=self.storage, max_pages=2)
-        with mock.patch('scraper.core.scraper.requests.get', side_effect=responses), \
+        with mock.patch('scraper.core.scraper.requests.Session.get', side_effect=responses), \
                 mock.patch('scraper.core.scraper.time.sleep'), \
                 mock.patch('main.time.sleep'), \
                 redirect_stdout(StringIO()), \

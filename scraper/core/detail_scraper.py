@@ -7,6 +7,7 @@ import re
 from urllib.parse import urlparse
 
 from config.keyword_settings import USER_AGENTS
+from utils.http_diagnostics import RequestStats
 from config.env import (
     SCRAPE_MIN_DELAY,
     SCRAPE_MAX_DELAY,
@@ -116,11 +117,18 @@ class DetailScraper:
         self.batch_size = batch_size or BATCH_SIZE
         self.batch_pause = batch_pause or BATCH_PAUSE
         self.request_count = 0
+        # One connection with its cookies and one User-Agent for the whole run, like a
+        # single browser: a new connection and a different User-Agent on every request
+        # from the same IP is not what a person does
+        self.user_agent = random.choice(USER_AGENTS)
+        self.session = requests.Session()
+        self.session.headers.update(self._get_headers())
+        self.stats = RequestStats('Detail requests')
 
     def _get_headers(self):
-        """Get request headers with rotated user agent."""
+        """Get request headers (the User-Agent is chosen once per scraper)."""
         return {
-            'User-Agent': random.choice(USER_AGENTS),
+            'User-Agent': self.user_agent,
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
             'Accept-Language': 'en-US,en;q=0.5',
             'Accept-Encoding': 'gzip, deflate, br',
@@ -145,11 +153,8 @@ class DetailScraper:
             available, or None if the fetch failed
         """
         try:
-            response = requests.get(
-                job_url,
-                headers=self._get_headers(),
-                timeout=15
-            )
+            response = self.session.get(job_url, timeout=15)
+            self.stats.record(response)
 
             # Handle rate limiting
             if response.status_code == 429:

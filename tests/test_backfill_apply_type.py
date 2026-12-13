@@ -93,7 +93,7 @@ class BackfillTestCase(unittest.TestCase):
                 raise page
             return _response(url, **page)
 
-        with mock.patch('scraper.core.detail_scraper.requests.get', side_effect=fake_get), \
+        with mock.patch('scraper.core.detail_scraper.requests.Session.get', side_effect=fake_get), \
                 self.assertLogs(backfill_script.logger, level='INFO') as logs, \
                 redirect_stdout(StringIO()) as out:
             backfill_script.logger.info("start")  # assertLogs needs at least one record
@@ -304,7 +304,7 @@ class TestLock(BackfillTestCase):
             seen.append(self.lock_path.read_text().strip())
             return _response(url, html=EASY_APPLY_HTML)
 
-        with mock.patch('scraper.core.detail_scraper.requests.get', side_effect=fake_get), \
+        with mock.patch('scraper.core.detail_scraper.requests.Session.get', side_effect=fake_get), \
                 redirect_stdout(StringIO()):
             main([], db_file=self.db_path, lock_path=self.lock_path)
         self.assertEqual(seen, [str(os.getpid())])

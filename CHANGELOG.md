@@ -6,6 +6,12 @@ when there is one, say what changed and why, and mention anything that needs act
 
 ## Unreleased
 
+- Rate-limit diagnostics: each run now logs, in `scraper.log`, a summary of its requests and how
+  many got a 429 (`Search requests: ...` at the end of the search, `Detail requests: ...` at the
+  end of the analysis), plus the `Retry-After` of every 429 and all the headers of the first one.
+  Detail pages and searches now use one `requests.Session` (keep-alive, cookies), and the detail
+  scraper keeps one User-Agent per run instead of a random one per request. The pace and the
+  60 s retry wait are unchanged, so the before / after of the 429 share is clean.
 - #15 Mid-Senior is now a target level: searches request `f_E` 1-4 and "Hide above my level" hides
   only Director / Executive by the seniority field (Senior / Lead titles are still hidden by title).
   Production: more jobs shown and shortlisted, more detail requests.
