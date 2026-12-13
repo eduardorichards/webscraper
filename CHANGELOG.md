@@ -6,9 +6,9 @@ when there is one, say what changed and why, and mention anything that needs act
 
 ## Unreleased
 
-- Mid-Senior is now a target level: searches request `f_E` 1-4 and "Hide above my level" hides
+- #15 Mid-Senior is now a target level: searches request `f_E` 1-4 and "Hide above my level" hides
   only Director / Executive by the seniority field (Senior / Lead titles are still hidden by title).
-  Branch `include-mid-senior`, not merged. Production: more jobs shown, more detail requests.
+  Production: more jobs shown and shortlisted, more detail requests.
 - Added this changelog and the rule in `CLAUDE.md` that every session records its changes here.
 
 ## 2026-12-07
