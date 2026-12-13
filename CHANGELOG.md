@@ -1,0 +1,74 @@
+# Changelog
+
+Newest first, grouped by date. Every session that changes the project adds an entry under
+"Unreleased" before finishing (see "Changelog" in `CLAUDE.md`). Entries start with the PR number
+when there is one, say what changed and why, and mention anything that needs action on deploy.
+
+## Unreleased
+
+- Mid-Senior is now a target level: searches request `f_E` 1-4 and "Hide above my level" hides
+  only Director / Executive by the seniority field (Senior / Lead titles are still hidden by title).
+  Branch `include-mid-senior`, not merged. Production: more jobs shown, more detail requests.
+- Added this changelog and the rule in `CLAUDE.md` that every session records its changes here.
+
+## 2026-12-07
+
+- #14 Every connection waits up to 60 s for a database lock instead of SQLite's default 5 s
+  (the summary-table deploy had failed with `database is locked` at the migration's `COMMIT`).
+- #13 The job list reads `job_summary_cache`, a precomputed and indexed table, instead of the
+  window-function view (default page ~1.2 s → ~0.17 s). `migrate()` rebuilds it on every deploy.
+- #12 `scripts/search_coverage.py`: read-only report of how often searches hit the page limit.
+
+## 2026-12-06
+
+- #11 `scripts/backfill_search.py`: official deep search backfill that respects the scraper lock
+  and pending deploys.
+- #10 Docs for the deploy flow, manual operations and branch protection.
+- #9 Deploy events are sent to Telegram (`.deploy-notify`, `./deploy.sh --notify-test`).
+- #8 Versioned schema migrations (`schema_migrations`), applied by the deploy through
+  `scripts/migrate.py`.
+- #7 Deploys into release directories with an atomic `current` symlink and `--rollback`.
+- #6 `/healthz` and automatic rollback of failed deploys.
+- #5 Fixed flaky `schedule_runs` checkpoint tests.
+- #4 Database backup before each deploy (`scripts/backup_db.py`, rotation).
+- #3 Server-side deploy queue that waits for the running scraper.
+
+## 2026-11-17
+
+- ATS sources: Greenhouse, Lever and Ashby boards from `config/companies.json`
+  (`python main.py --source ats`, daily cron); Webflow and Stensul read from Ashby.
+- `run_scraper.sh` forwards its arguments to `main.py`.
+- `schedule_runs` / `job_reviews` tables and APIs to track scheduled application runs.
+- Keywords updated for the current CV, per-keyword score capped (`SCORER_VERSION` 2); search
+  templates re-prioritized, search window widened to 2h.
+- Grid Dynamics Careers reposts hidden; `/api/shortlist` default `min_score` raised to 29.
+
+## 2026-11-16
+
+- "Hide above my level" also filters by title (Senior, Lead, Staff, ...).
+
+## 2026-11-15
+
+- `/api/shortlist` endpoint; `analysis/` ignored by git.
+
+## 2026-11-14
+
+- CI/CD: GitHub Actions tests plus deploy over Tailscale with a forced-command SSH key;
+  Dependabot bumps for `actions/checkout` (#1) and `actions/setup-python` (#2).
+- Results page redesign: filters, chips, application tracking, dark mode.
+- Search pagination ("See more jobs"), aggregator hiding, job ID validation, score versioning.
+- Easy Apply vs external detection, closed-job handling, `scripts/backfill_apply_type.py`.
+- `search_runs` tracking, scrape timestamps, applicant count qualifiers.
+- Environment config centralized in `config/env.py` (`.env` support); UI text in English.
+- Server-side pagination, filtering and sorting in the web app.
+
+## Before 2026-11-14
+
+Summarized from git history, not itemized.
+
+- 2026-07: keywords for semi-senior roles.
+- 2026-06: 7-day server-side date filter; one-time migration scripts archived.
+- 2026-04: company blacklist, more filters, results sorted by date, LinkedIn job ID as the unique
+  key, applicant count fix, datetime display fixes.
+- 2026-03: company URL extraction.
+- 2025-09 / 2026-02: initial scraper, paths fix.

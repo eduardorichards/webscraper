@@ -176,9 +176,10 @@ page costs one more request per search and run, plus one detail request per new 
 
 LinkedIn no longer enforces the experience-level search filter (`f_E`), so many results are
 Mid-Senior. `TARGET_SENIORITY_LEVELS` in `config/settings.py` (default: Internship, Entry level,
-Associate) sets your levels; the web UI hides jobs whose `seniority_level` ranks above the
-highest of them (Internship < Entry level < Associate < Mid-Senior level < Director <
-Executive). Jobs with no seniority or "Not Applicable" are always shown. Nothing is deleted.
+Associate, Mid-Senior level) sets your levels; the searches request the same levels (`f_E` 1-4).
+The web UI hides jobs whose `seniority_level` ranks above the highest of them (Internship <
+Entry level < Associate < Mid-Senior level < Director < Executive), and jobs whose title names
+a higher level (Senior, Lead, ...). Jobs with no seniority or "Not Applicable" are always shown. Nothing is deleted.
 
 ### Aggregators
 

@@ -142,8 +142,8 @@ class TestHideFilters(unittest.TestCase):
 
     def test_defaults_hide_both(self):
         html = self._get()
-        self.assertIn('Showing 1–3 of 3', html)       # 2001, 2003, 2004
-        for hidden in ('>2002<', '>2005<', '>2006<'):
+        self.assertIn('Showing 1–4 of 4', html)       # 2001, 2002, 2003, 2004
+        for hidden in ('>2005<', '>2006<'):
             self.assertNotIn(hidden, html)
         self.assertIn('<dd>Not Applicable</dd>', html)
         self.assertRegex(html, r'name="hide_aggregators" value="1" checked')
@@ -151,7 +151,7 @@ class TestHideFilters(unittest.TestCase):
 
     def test_show_aggregators(self):
         html = self._get('&hide_aggregators=0&hide_aggregators=1&hide_aggregators=0')
-        self.assertIn('Showing 1–4 of 4', html)
+        self.assertIn('Showing 1–5 of 5', html)
         self.assertIn('>2005<', html)
 
     def test_show_above_level(self):
@@ -159,6 +159,12 @@ class TestHideFilters(unittest.TestCase):
         self.assertIn('Showing 1–5 of 5', html)
         self.assertIn('<dd>Mid-Senior level</dd>', html)
         self.assertIn('<dd>Director</dd>', html)
+
+    def test_mid_senior_shown_by_default(self):
+        # Mid-Senior is a target level; only Director and above are hidden by the field
+        html = self._get()
+        self.assertIn('>2002<', html)
+        self.assertNotIn('>2006<', html)
 
     def test_show_all(self):
         self.assertIn('Showing 1–6 of 6', self._get('&hide_aggregators=0&hide_above_level=0'))

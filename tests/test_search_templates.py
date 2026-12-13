@@ -22,9 +22,9 @@ class TestSearchTemplates(unittest.TestCase):
         self.assertEqual(len(SEARCH_TEMPLATES) % 2, 0)
 
     def test_requests_all_target_levels(self):
-        # Associate (3) is in TARGET_SENIORITY_LEVELS, so it must be requested too
+        # Every level in TARGET_SENIORITY_LEVELS (up to Mid-Senior, 4) must be requested
         for t in SEARCH_TEMPLATES:
-            self.assertEqual(t["experience_levels"], [1, 2, 3], t["name"])
+            self.assertEqual(t["experience_levels"], [1, 2, 3, 4], t["name"])
 
     def test_window_overlaps_hourly_cron(self):
         # The cron runs hourly; a 2h window covers a late or skipped run

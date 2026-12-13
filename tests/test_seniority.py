@@ -14,9 +14,10 @@ class TestLevelsAbove(unittest.TestCase):
                                            "Mid-Senior level", "Director", "Executive"])
 
     def test_default_targets(self):
-        self.assertEqual(TARGET_SENIORITY_LEVELS, ["Internship", "Entry level", "Associate"])
+        self.assertEqual(TARGET_SENIORITY_LEVELS,
+                         ["Internship", "Entry level", "Associate", "Mid-Senior level"])
         self.assertEqual(SQLiteStorage.ABOVE_TARGET_LEVELS,
-                         ["Mid-Senior level", "Director", "Executive"])
+                         ["Director", "Executive"])
 
     def test_highest_target_wins(self):
         self.assertEqual(levels_above(["Entry level"]),
