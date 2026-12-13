@@ -6,7 +6,7 @@ when there is one, say what changed and why, and mention anything that needs act
 
 ## Unreleased
 
-- The analysis queue is newest first (numeric `linkedin_job_id` descending; it was ascending, so
+- #18 The analysis queue is newest first (numeric `linkedin_job_id` descending; it was ascending, so
   oldest first). With the time budget per pass, a backlog no longer keeps the freshest postings
   waiting. No action on deploy.
 
