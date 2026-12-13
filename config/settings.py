@@ -48,7 +48,7 @@ SENIORITY_ORDER = [EXPERIENCE_LEVELS[level] for level in sorted(EXPERIENCE_LEVEL
 # Levels I'm targeting. Jobs whose seniority_level ranks above the highest of
 # these are hidden by the web UI's "Hide above my level" filter. Unranked
 # values ("Not Applicable", NULL) are never hidden.
-TARGET_SENIORITY_LEVELS = ["Internship", "Entry level", "Associate"]
+TARGET_SENIORITY_LEVELS = ["Internship", "Entry level", "Associate", "Mid-Senior level"]
 
 # The same filter also checks the title, since seniority_level is often "Not
 # Applicable" on senior postings. Regex fragments, matched case-insensitively
@@ -98,7 +98,7 @@ def _search_pair(group, keywords):
     """One search group run twice: Argentina (any work mode) and Latin America remote."""
     common = {
         "keywords": keywords,
-        "experience_levels": [1, 2, 3],  # Internship, Entry level, Associate
+        "experience_levels": [1, 2, 3, 4],  # Internship, Entry level, Associate, Mid-Senior
         # Twice the hourly cron interval, so consecutive runs overlap: a posting
         # isn't lost to a late or skipped run. Repeat hits only add job_searches
         # rows; jobs that already have a job_posts row aren't fetched again.

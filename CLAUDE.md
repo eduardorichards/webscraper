@@ -26,6 +26,12 @@ cron via `run_scraper.sh --source ats` (see "Cron").
   unless explicitly asked, and never SSH into the server. Work on a branch and open a PR; the
   deploy waits for a running scraper, backs up and migrates the database, and rolls back by itself
   if the health check fails (README "CI/CD" has the whole flow and "If something goes wrong").
+- **Changelog (mandatory for every session):** `CHANGELOG.md` is the project's record of what
+  changed. Before finishing any session that changes code, config, tests, docs or deploy
+  behavior, add an entry under "Unreleased" (newest first; English; one or two lines saying what
+  changed and why; note anything that needs action on deploy, such as a migration or an env
+  variable). Include the PR number once it exists. Pure questions and read-only work need no
+  entry. When a PR is merged, move its entries under the merge date. Don't rewrite old entries.
 - The server runs Python 3.8: code must stay 3.8 compatible. No `X | Y` type unions, no
   built-in generics like `list[int]` / `dict[str, int]` in annotations (use `typing.List` etc.),
   no `str.removeprefix` / `removesuffix`, no `zoneinfo`, no `match` statements. CI runs the tests
@@ -67,6 +73,7 @@ no `export`, no `$VAR` or `~`.
 ```
 Job Scraper/
 ├── main.py                      # Entry point - search + analysis pipeline; --source ats
+├── CHANGELOG.md                 # What changed, newest first; every session adds an entry
 ├── web_app.py                   # Flask web interface for viewing results
 ├── run_scraper.sh               # Cron wrapper (lock file, virtualenv, logging)
 ├── deploy.sh                    # Server-side deploy (SSH forced command from CI)
@@ -268,7 +275,8 @@ twice, `"<Group> AR"` (location Argentina, `remote` False) and `"<Group> LATAM"`
   `"QA Automation" OR SDET` → 4,000+ results vs 7,000+ for `SDET` alone). Its matching is fuzzy,
   so a term also surfaces close variants (`SDET` → "QA Automation" titles), which is why
   Spring Boot, SDET, Test Automation, Selenium, Serverless, etc. have no template of their own.
-- `experience_levels` `[1, 2, 3]` (matches `TARGET_SENIORITY_LEVELS`; LinkedIn barely enforces it)
+- `experience_levels` `[1, 2, 3, 4]` (matches `TARGET_SENIORITY_LEVELS`; LinkedIn barely enforces it;
+  level 4 added 2026-12-13, `tests/test_search_templates.py` keeps the two in sync)
 - `time_posted` is `"2h"`, twice the hourly cron interval, so consecutive runs overlap (see "Cron")
 - `max_results` (250) caps the whole run across pages
 - Worst case per run: 24 × `SEARCH_MAX_PAGES` (4) = 96 search requests, ~7 min of search
@@ -292,7 +300,8 @@ twice, `"<Group> AR"` (location Argentina, `remote` False) and `"<Group> LATAM"`
 ### Seniority (`config/settings.py`)
 - LinkedIn no longer enforces `f_E` (~52% of results are Mid-Senior since Aug 2026).
 - `SENIORITY_ORDER` (from `EXPERIENCE_LEVELS`) ranks `job_posts.seniority_level` values;
-  `TARGET_SENIORITY_LEVELS` (default Internship, Entry level, Associate) are mine.
+  `TARGET_SENIORITY_LEVELS` (default Internship, Entry level, Associate, Mid-Senior level) are mine,
+  so only Director / Executive are hidden by the field; the title rule below still hides Senior / Lead.
 - `levels_above()` (`utils/seniority.py`) → `SQLiteStorage.ABOVE_TARGET_LEVELS`; the
   `hide_above_level` filter hides those. NULL, "Not Applicable" and unknown values are never
   hidden. Computed at query time, nothing stored or deleted. An unknown target name raises
