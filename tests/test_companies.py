@@ -36,7 +36,8 @@ class TestDataFile(unittest.TestCase):
         self.assertNotIn(("greenhouse", "stensul"), boards)
         self.assertEqual(boards[("lever", "tryjeeves")]["name"], "Jeeves")
         self.assertEqual(boards[("ashby", "kraken.com")]["name"], "Kraken")
-        self.assertTrue(all(e["active"] for e in entries))
+        # Resilient's board answers 404 (2026-12-14): kept in the file, switched off
+        self.assertEqual([e["name"] for e in entries if not e["active"]], ["Resilient"])
 
     def test_invalid_files_are_rejected(self):
         cases = [

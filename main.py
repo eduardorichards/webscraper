@@ -117,8 +117,8 @@ def multiple_search(templates=None, scraper=None):
         )
 
 
-def analyze_keywords(keywords=None, weights=None, skip_analyzed=True, top_n=20,
-                     since=None, max_minutes=None):
+def analyze_keywords(keywords=None, weights=None, top_n=20, since=None,
+                     max_minutes=None):
     """
     Analyze stored jobs for keyword matches.
 
@@ -127,7 +127,6 @@ def analyze_keywords(keywords=None, weights=None, skip_analyzed=True, top_n=20,
     Args:
         keywords: List of keywords to search for (uses defaults if None)
         weights: Optional dict of keyword weights
-        skip_analyzed: Skip jobs already analyzed with these keywords
         top_n: Number of top results to display
         since: UTC ISO timestamp; the skipped aggregator fetches logged are
             those first seen at or after it (default: all pending ones)
@@ -158,8 +157,7 @@ def analyze_keywords(keywords=None, weights=None, skip_analyzed=True, top_n=20,
     matcher = KeywordMatcher(storage, keyword_config)
 
     # Run analysis
-    results = matcher.analyze_jobs(skip_analyzed=skip_analyzed, since=since,
-                                   max_minutes=max_minutes)
+    results = matcher.analyze_jobs(since=since, max_minutes=max_minutes)
 
     # Each analyzed job refreshed its own row of the job list table; this
     # rebuild also picks up what changed without one (e.g. new search hits)

@@ -11,7 +11,7 @@
     {"name": "redbee", "ats": "lever", "slug": "redbee"},
     {"name": "ELEKS", "ats": "lever", "slug": "eleks"},
     {"name": "Coderio", "ats": "lever", "slug": "coderio"},
-    {"name": "Resilient", "ats": "lever", "slug": "resilientco"},
+    {"name": "Resilient", "ats": "lever", "slug": "resilientco", "active": false, "notes": "Board answers HTTP 404 (2026-12-14); find the new board before reactivating"},
     {"name": "Blue Coding", "ats": "lever", "slug": "bluecoding"},
     {"name": "Ramp", "ats": "ashby", "slug": "ramp"},
     {"name": "Kraken", "ats": "ashby", "slug": "kraken.com"},
