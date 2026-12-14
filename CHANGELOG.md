@@ -6,7 +6,7 @@ when there is one, say what changed and why, and mention anything that needs act
 
 ## Unreleased
 
-- Cleanup: removed the no-op `skip_analyzed` parameter of `KeywordMatcher.analyze_jobs()` /
+- #19 Cleanup: removed the no-op `skip_analyzed` parameter of `KeywordMatcher.analyze_jobs()` /
   `analyze_keywords()` (the queue is always the jobs without a `job_posts` row); set
   `active: false` on Resilient (`ats:lever:resilientco` answered 404 on every run); deleted the
   unused one-off `backfill_company_urls.py` and `migrations/migrate_db.py` (in git history); README
