@@ -6,6 +6,18 @@ when there is one, say what changed and why, and mention anything that needs act
 
 ## Unreleased
 
+- Cleanup: removed the no-op `skip_analyzed` parameter of `KeywordMatcher.analyze_jobs()` /
+  `analyze_keywords()` (the queue is always the jobs without a `job_posts` row); set
+  `active: false` on Resilient (`ats:lever:resilientco` answered 404 on every run); deleted the
+  unused one-off `backfill_company_urls.py` and `migrations/migrate_db.py` (in git history); README
+  "Project Structure", "Database" and "Aggregators" now match the code (migrations run in the
+  deploy, not on every `SQLiteStorage()`); added `tests/test_keyword_analyzer.py`. Known, left
+  as is: `KeywordAnalyzer` never matches a keyword that starts or ends with a symbol (`C++`,
+  `.NET`, `C#`) because of `\b`; no configured keyword is affected and a fix needs a
+  `SCORER_VERSION` bump. No action on deploy.
+
+## 2026-12-14
+
 - #18 The analysis queue is newest first (numeric `linkedin_job_id` descending; it was ascending, so
   oldest first). With the time budget per pass, a backlog no longer keeps the freshest postings
   waiting. No action on deploy.

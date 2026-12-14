@@ -197,8 +197,8 @@ a higher level (Senior, Lead, ...). Jobs with no seniority or "Not Applicable" a
 
 `config/aggregators.json` lists companies that aren't the actual employer (job boards and
 feeds, AI-training/talent marketplaces, mass multi-country reposters), each with a `category`
-and `reason`. It's synced into the `aggregator_companies` table on every `SQLiteStorage()`
-init (added, updated and removed to match the file). Their jobs:
+and `reason`. It's synced into the `aggregator_companies` table by `migrate()` (run by every deploy;
+added, updated and removed to match the file). Their jobs:
 - are hidden by the web UI's "Hide aggregators" filter (on by default), and
 - are not detail-scraped: the search hit is stored, but the job page is never fetched, so
   they have no `job_posts` row and don't appear in the UI even with the filter off.
@@ -248,32 +248,39 @@ SEARCH_TEMPLATES = [
 
 ```
 Job Scraper/
-├── main.py                 # Main entry point
+├── main.py                 # Entry point: search + analysis (--source ats, --phase search|analyze)
+├── web_app.py              # Flask web interface and JSON APIs
+├── templates/              # Web UI templates
+├── run_scraper.sh          # Cron wrapper (locks, virtualenv, logging)
+├── deploy.sh               # Server-side deploy (forced SSH command from CI)
+├── CHANGELOG.md            # What changed, newest first
 ├── config/
 │   ├── env.py              # Environment config (env vars / .env)
 │   ├── settings.py         # Search templates and settings
 │   ├── keyword_settings.py # Keywords and weights
-│   └── aggregators.json    # Aggregator companies (category, reason)
+│   ├── aggregators.json    # Aggregator companies (category, reason)
+│   └── companies.json      # ATS boards (Greenhouse / Lever / Ashby)
 ├── scraper/
-│   ├── models/             # Data models (Job, SearchConfig)
-│   ├── core/               # Scraper and URL builder
-│   └── extractors/         # LinkedIn HTML parser
-├── scripts/
-│   ├── backfill_apply_type.py  # One-off apply_type backfill
-│   └── rescore_jobs.py     # Re-score stored jobs with the current keywords
-├── utils/
-│   ├── sqlite_storage.py   # SQLite database handler
-│   ├── aggregators.py      # Loads config/aggregators.json
-│   └── seniority.py        # "Above my level" rule
+│   ├── models/             # Data models (Job, SearchConfig, KeywordConfig, MatchResult)
+│   ├── core/               # Scraper, URL builder, detail scraper, keyword matcher
+│   ├── extractors/         # LinkedIn HTML parser
+│   ├── analyzers/          # Keyword matching and scoring
+│   └── sources/            # ATS clients and collector
+├── scripts/                # Backfills, rescore, migrate, backup, search coverage, profiling
+├── utils/                  # SQLite storage, migrations, summary cache, helpers
+├── tests/                  # Unit tests (python -m unittest discover -s tests -t .)
 └── data/
-    └── database/           # SQLite database location
+    ├── database/           # SQLite database location
+    └── logs/               # scraper.log, cron.log, locks, deploy state
 ```
 
 ## Database
 
-Jobs are stored in SQLite at `data/database/jobs_master.db` (`DB_PATH`). The schema is created
-and migrated automatically whenever `SQLiteStorage()` is instantiated: new tables and columns
-are added in place, existing data is kept, and running it again does nothing.
+Jobs are stored in SQLite at `data/database/jobs_master.db` (`DB_PATH`). The schema is
+versioned (`schema_migrations`) and migrated by `python -m scripts.migrate`, which every deploy
+runs (see "Database migrations"). `SQLiteStorage()` only checks the version: an empty database
+is migrated on the spot, an outdated one is refused. Migrations add tables and columns in place,
+keep existing data, and running them again does nothing.
 
 All timestamps are UTC ISO-8601 text with seconds and a `Z` suffix, e.g. `2026-10-07T22:11:34Z`
 (except `applications.applied_on`, a plain `YYYY-MM-DD` date picked by the user).

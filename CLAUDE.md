@@ -173,6 +173,7 @@ Job Scraper/
     ├── test_deploy.py           # deploy.sh: queue, wait for the lock, status codes, health check,
     │                            # rollback; releases mode (build, switch, prune, --rollback)
     ├── test_backup_db.py        # Backup content (incl. WAL), rotation, low disk, failures
+    ├── test_keyword_analyzer.py # KeywordAnalyzer counts, word boundaries, summary
     └── test_env.py              # config/env.py tests
 ```
 

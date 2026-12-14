@@ -21,15 +21,15 @@ class KeywordMatcher:
         self.detail_scraper = DetailScraper()
         self.analyzer = KeywordAnalyzer(keyword_config)
 
-    def analyze_jobs(self, skip_analyzed=True, since=None, max_minutes=None):
+    def analyze_jobs(self, since=None, max_minutes=None):
         """
         Analyze jobs for keyword matches.
 
-        Jobs from aggregator companies are not fetched: their search hits stay
-        in job_searches without a job_posts row. The number skipped is logged.
+        Only jobs without a job_posts row are analyzed. Jobs from aggregator
+        companies are not fetched: their search hits stay in job_searches
+        without a job_posts row. The number skipped is logged.
 
         Args:
-            skip_analyzed: Skip jobs that already have analysis (default True)
             since: UTC ISO timestamp; count skipped aggregator jobs first seen
                 at or after it (default: all pending ones)
             max_minutes: stop before the next job once this many minutes have
