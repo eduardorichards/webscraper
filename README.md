@@ -87,7 +87,7 @@ crontab -e
 # ATS boards (Greenhouse / Lever / Ashby), once a day:
 45 6 * * * /home/edu/job-scraper/run_scraper.sh --source ats
 # Outage alert: Telegram message if no LinkedIn search finished ok for 3 h (see below):
-*/30 * * * * cd /home/edu/job-scraper && venv/bin/python -m scripts.check_health >> data/logs/cron.log 2>&1
+*/30 * * * * cd /home/edu/job-scraper/current && venv/bin/python -m scripts.check_health >> data/logs/health.log 2>&1
 ```
 
 **Outage alert.** `scripts/check_health.py` reads `search_runs` (read-only) and sends a Telegram
