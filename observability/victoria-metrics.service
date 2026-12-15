@@ -1,0 +1,26 @@
+[Unit]
+Description=VictoriaMetrics (time series database of the observability stack)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+# LISTEN_ADDR (the Tailscale IP and port) comes from /etc/default/observability,
+# written by install.sh; the data lives in /var/lib/victoria-metrics
+EnvironmentFile=/etc/default/observability
+DynamicUser=yes
+StateDirectory=victoria-metrics
+ExecStart=/usr/local/bin/victoria-metrics-prod \
+    -storageDataPath=/var/lib/victoria-metrics \
+    -retentionPeriod=90d \
+    -httpListenAddr=${LISTEN_ADDR} \
+    -promscrape.config=/etc/victoria-metrics/scrape.yml \
+    -memory.allowedPercent=20
+Restart=always
+RestartSec=5
+MemoryMax=768M
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

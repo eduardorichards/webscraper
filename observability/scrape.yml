@@ -1,0 +1,21 @@
+# Scrape targets of VictoriaMetrics (-promscrape.config). Same format as Prometheus.
+global:
+  scrape_interval: 30s
+
+scrape_configs:
+  # The web app: HTTP metrics plus the scraper metrics read from SQLite (utils/metrics.py).
+  # /metrics only answers this machine and the tailnet, and this request comes from here.
+  - job_name: jobscraper
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["127.0.0.1:5000"]
+
+  # The machine itself: CPU, memory, disk, network.
+  - job_name: node
+    static_configs:
+      - targets: ["127.0.0.1:9100"]
+
+  # VictoriaMetrics' own metrics (ingest rate, disk use).
+  - job_name: victoria-metrics
+    static_configs:
+      - targets: ["__LISTEN_ADDR__"]
