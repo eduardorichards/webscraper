@@ -149,6 +149,9 @@ def load_settings(environ):
         "ATS_MAX_DELAY": ats_max,
         # Time budget of one `main.py --phase analyze` pass (0 = no limit)
         "ANALYSIS_MAX_MINUTES": _int(environ, "ANALYSIS_MAX_MINUTES", 45, min_value=0),
+        # Largest look-back (hours) of a search after skipped / failed runs; 0 = always
+        # the template's own window (utils/search_window.py)
+        "SEARCH_CATCHUP_MAX_HOURS": _float(environ, "SEARCH_CATCHUP_MAX_HOURS", 12, min_value=0),
         # Outage alert (scripts/check_health.py): hours without a finished search
         # before alerting, and hours between reminders while it lasts
         "HEALTH_MAX_HOURS": _float(environ, "HEALTH_MAX_HOURS", 3, min_value=0.5),
@@ -196,3 +199,4 @@ ATS_MAX_DELAY = _settings["ATS_MAX_DELAY"]
 ANALYSIS_MAX_MINUTES = _settings["ANALYSIS_MAX_MINUTES"]
 HEALTH_MAX_HOURS = _settings["HEALTH_MAX_HOURS"]
 HEALTH_REMIND_HOURS = _settings["HEALTH_REMIND_HOURS"]
+SEARCH_CATCHUP_MAX_HOURS = _settings["SEARCH_CATCHUP_MAX_HOURS"]

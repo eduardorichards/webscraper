@@ -6,14 +6,16 @@ import argparse
 import logging
 import time
 import random
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 
-from config.env import (ANALYSIS_MAX_MINUTES, LOG_DIR, LOG_LEVEL, SEARCH_MIN_DELAY,
-                        SEARCH_MAX_DELAY)
+from config.env import (ANALYSIS_MAX_MINUTES, LOG_DIR, LOG_LEVEL, SEARCH_CATCHUP_MAX_HOURS,
+                        SEARCH_MIN_DELAY, SEARCH_MAX_DELAY)
 from scraper import JobScraper, SearchConfig
 from scraper.models.keyword_config import KeywordConfig
 from scraper.core.keyword_matcher import KeywordMatcher
 from utils.process_locks import live_pid
+from utils.search_window import catchup_window
 from utils.sqlite_storage import SQLiteStorage
 from utils.time_utils import utc_now_iso
 
@@ -45,13 +47,18 @@ def setup_logging():
     return logger
 
 
-def multiple_search(templates=None, scraper=None):
+def multiple_search(templates=None, scraper=None, catchup_max_hours=None):
     """Run multiple predefined searches, recording one search_runs row each.
 
     Args:
         templates: Search template dicts (default: SEARCH_TEMPLATES)
         scraper: JobScraper to use (default: a new one on the configured DB)
+        catchup_max_hours: cap of the look-back after skipped / failed runs (default:
+            SEARCH_CATCHUP_MAX_HOURS; 0 = off). Each template looks back at least its own
+            `time_posted`, and further when its last ok run started long ago.
     """
+    if catchup_max_hours is None:
+        catchup_max_hours = SEARCH_CATCHUP_MAX_HOURS
     if templates is None:
         from config.settings import SEARCH_TEMPLATES
         templates = SEARCH_TEMPLATES
@@ -61,6 +68,12 @@ def multiple_search(templates=None, scraper=None):
         scraper = JobScraper()
     storage = scraper.sqlite_storage
     total_jobs_found = 0
+    try:
+        last_starts = storage.last_ok_run_starts() if catchup_max_hours else {}
+    except Exception as e:  # Never let the optional look-back stop the searches
+        logger.warning("Catch-up window off, could not read the last runs: %s", e)
+        last_starts = {}
+    now = datetime.now(timezone.utc)
 
     logger.info("STARTING BATCH SEARCH")
     print("="*50)
@@ -69,6 +82,13 @@ def multiple_search(templates=None, scraper=None):
         params = dict(template)  # Don't mutate the shared template
         search_name = params.pop("name", f"Search {i}")
         logger.info(f"Search {i}/{len(templates)}: {search_name}")
+        window, extended = catchup_window(
+            params.get("time_posted"), last_starts.get(search_name), now, catchup_max_hours)
+        if window != params.get("time_posted"):
+            params["time_posted"] = window
+        if extended:
+            logger.warning("Catch-up window of %.1f h for '%s' (last ok run started %s)",
+                           window / 3600, search_name, last_starts[search_name])
         print("-" * 40)
 
         run_id = storage.start_search_run(

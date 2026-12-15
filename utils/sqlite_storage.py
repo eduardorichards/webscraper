@@ -276,6 +276,17 @@ class SQLiteStorage:
         conn.close()
         return run_id
 
+    def last_ok_run_starts(self):
+        """{template_name: started_at} of each template's newest ok run."""
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
+        try:
+            return dict(conn.execute(
+                "SELECT template_name, MAX(started_at) FROM search_runs "
+                "WHERE status = 'ok' AND template_name NOT LIKE 'ats:%' "
+                "GROUP BY template_name"))
+        finally:
+            conn.close()
+
     def finish_search_run(self, run_id, jobs_found, new_jobs, status, error=None,
                           pages_fetched=None, hit_page_limit=None):
         """Record the outcome of a search run ('ok' or 'error')."""
