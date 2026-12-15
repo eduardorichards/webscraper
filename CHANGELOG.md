@@ -6,6 +6,12 @@ and mention anything that needs action on deploy.
 
 ## 2026-12-15
 
+- #23 `GET /metrics` in the web app (Prometheus format): scraper totals read from the database
+  (runs by source and status, new jobs, per-template counters, last ok run, analysis queue size and
+  oldest job, database / WAL size, locks, pending deploy) and the web app's own request count and
+  latency. Only for localhost and the tailnet; 404 for anything else or any request carrying proxy
+  headers. New dependency `prometheus-client` (0.20-0.21, Python 3.8): the deploy installs it.
+  First step of the observability stack (nothing scrapes it yet).
 - #22 Outage alert: `scripts/check_health.py` (cron every 30 min) sends a Telegram message when no
   LinkedIn search has finished `ok` for `HEALTH_MAX_HOURS` (3), reminders every
   `HEALTH_REMIND_HOURS` (24), and a message on recovery. Reads `search_runs` read-only, reuses

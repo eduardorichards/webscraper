@@ -3,3 +3,4 @@ beautifulsoup4>=4.12.2
 lxml>=4.9.3
 flask>=2.2
 python-dotenv>=1.0
+prometheus-client>=0.20,<0.22

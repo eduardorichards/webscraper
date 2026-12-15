@@ -2,11 +2,14 @@ import logging
 import math
 import re
 import sqlite3
+import time
 from datetime import date, datetime, timezone
 
-from flask import Flask, render_template, request, jsonify, url_for
+from flask import Flask, Response, abort, g, render_template, request, jsonify, url_for
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from config import env
 from config.keyword_settings import DEFAULT_KEYWORDS
+from utils import metrics
 from utils.job_keys import SOURCE_LABELS, is_valid_key, job_url_for, source_of
 from utils.sqlite_storage import SQLiteStorage
 
@@ -176,6 +179,42 @@ def _active_filter_chips(query_args, defaults):
         if query_args[name] == "0":
             add(label, **{name: "1"})
     return chips
+
+
+_metrics = None  # (registry, requests counter, duration histogram), built on first use
+
+
+def _metrics_parts():
+    global _metrics
+    if _metrics is None or _metrics[3] != (str(env.DB_PATH), str(env.LOG_DIR)):
+        registry, requests_total, duration = metrics.build_registry(env.DB_PATH, env.LOG_DIR)
+        _metrics = (registry, requests_total, duration, (str(env.DB_PATH), str(env.LOG_DIR)))
+    return _metrics
+
+
+@app.before_request
+def _start_timer():
+    g.started = time.perf_counter()
+
+
+@app.after_request
+def _record_request(response):
+    started = getattr(g, "started", None)
+    if started is not None and request.endpoint != "static":
+        _, requests_total, duration, _ = _metrics_parts()
+        route = request.url_rule.rule if request.url_rule else "unmatched"
+        requests_total.labels(request.method, route, str(response.status_code)).inc()
+        duration.labels(route).observe(time.perf_counter() - started)
+    return response
+
+
+@app.route("/metrics")
+def metrics_endpoint():
+    """Prometheus metrics (see utils/metrics.py). Only this machine and the tailnet:
+    anything else, or anything relayed by a proxy, gets a plain 404."""
+    if not metrics.metrics_request_allowed(request.remote_addr, request.headers):
+        abort(404)
+    return Response(generate_latest(_metrics_parts()[0]), mimetype=CONTENT_TYPE_LATEST)
 
 
 @app.route("/healthz")

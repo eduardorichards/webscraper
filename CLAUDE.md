@@ -134,6 +134,7 @@ Job Scraper/
 │   ├── job_keys.py              # Job keys per source, source_of(), job_url_for()
 │   ├── location_filter.py       # check_location() for ATS postings (AR / LATAM)
 │   ├── seniority.py             # levels_above() for "Hide above my level"
+│   ├── metrics.py               # Prometheus metrics of /metrics (DB-derived scraper metrics, HTTP)
 │   └── time_utils.py            # utc_now_iso() timestamp helper
 ├── data/
 │   ├── database/jobs_master.db  # SQLite database
@@ -156,6 +157,7 @@ Job Scraper/
     │                            # (Flask test client)
     ├── test_backfill_apply_type.py # Backfill selection, no-overwrite, lock (HTTP mocked)
     ├── test_search_coverage.py  # Page-limit coverage report (temp DB)
+    ├── test_metrics.py          # /metrics: access rules, DB-derived values, caching, HTTP metrics
     ├── test_check_health.py     # Outage alert: thresholds, state, reminders, Telegram mocked
     ├── test_backfill_search.py  # Deep search backfill: options, lock, waits for scraper / deploy
     ├── test_pagination.py       # "See more jobs" pagination, 429, search_runs pages (HTTP mocked)
@@ -790,6 +792,19 @@ Exception: `applications.applied_on` is a plain `YYYY-MM-DD` local date.
   (`job_url_for()`: `https://www.linkedin.com/jobs/view/<id>/` or the stored ATS URL)).
 - `GET /healthz`: `{"status": "ok"}` (200) or 503 when the database can't be read; used by
   `deploy.sh`. Read-only probe (`SQLiteStorage.ping()`), no migrations.
+- `GET /metrics`: Prometheus text (`utils/metrics.py`, `prometheus-client`). Only for this machine
+  and the tailnet (127.0.0.0/8, ::1, 100.64.0.0/10, fd7a:115c:a1e0::/48); any other source, or a
+  request carrying a proxy header (`X-Forwarded-For`, `Cf-Connecting-Ip`, ...: the app may sit
+  behind a tunnel, whose requests look local), gets 404. The scraper is a cron job, not a process
+  Prometheus can scrape, so its metrics are read from the database (read-only, cached 30 s; the
+  analysis-queue scan 300 s) and are totals of rows that are never deleted (`jobscraper_search_*`
+  by `source` = linkedin | ats and `status`, `jobscraper_template_*`, `jobscraper_jobs`,
+  `jobscraper_last_ok_run_timestamp_seconds`, `jobscraper_analysis_queue_jobs` and
+  `..._oldest_timestamp_seconds`, `jobscraper_db_size_bytes{file=db|wal}`,
+  `jobscraper_lock_held{lock}`, `jobscraper_deploy_pending`). A failed read keeps the last good
+  values and sets `jobscraper_collect_errors` to 1. Also `jobscraper_http_requests_total` /
+  `..._duration_seconds` by route and the process metrics. A new metric goes in
+  `ScraperCollector.collect()` with a test in `tests/test_metrics.py`.
 - "View" links and the Source column use `job_link()` / `source_label()` (template globals).
 - Styling: Pico CSS, no `data-theme` (follows the OS light/dark setting). Use Pico variables
   (`--pico-*`) for every color, never hex/rgb (`test_no_light_theme_or_hardcoded_colors`).
@@ -983,6 +998,7 @@ Paths below are under `LOG_DIR` (default `data/logs`); level set by `LOG_LEVEL`.
 - `beautifulsoup4` - HTML parsing
 - `lxml` - Parser backend
 - `flask` - Web interface
+- `prometheus-client` - `/metrics` (0.20-0.21: the last ones that support Python 3.8)
 - `python-dotenv` - Loads `.env`
 - `sqlite3` - Database (built-in)
 
