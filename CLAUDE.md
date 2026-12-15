@@ -72,6 +72,7 @@ cron via `run_scraper.sh --source ats` (see "Cron").
 | `ATS_MIN_DELAY` / `ATS_MAX_DELAY` | `1` / `2` | Random delay (s) between companies with `--source ats` |
 | `SEARCH_CATCHUP_MAX_HOURS` | `12` | Largest look-back (h) of a search after skipped / failed runs (0 = off) |
 | `ANALYSIS_MAX_MINUTES` | `45` | Time budget (min, 0 = no limit) of one `--phase analyze` pass |
+| `TITLE_FILTER` / `TITLE_FILTER_MIN_SCORE` | `true` / model's | Title filter of the analysis queue on or off; override of the model's threshold (see "Title filter") |
 | `HEALTH_MAX_HOURS` / `HEALTH_REMIND_HOURS` | `3` / `24` | Outage alert: hours without a finished search before alerting (≥ 0.5) / between reminders (≥ 1) |
 
 Relative `DB_PATH` / `LOG_DIR` resolve from the project root. Empty or unset variables use
@@ -98,6 +99,8 @@ Job Scraper/
 │   ├── settings.py              # Search templates, headers, mappings, seniority targets
 │   ├── keyword_settings.py      # Keywords, weights, user agents
 │   ├── aggregators.json         # Aggregator companies (category, reason)
+│   ├── title_filter.json        # Title filter words: always_skip (Lead, Manager...), never_skip
+│   ├── title_model.json         # Title model weights (scripts/train_title_filter.py)
 │   └── companies.json           # ATS boards to read (name, ats, slug, ...)
 ├── scraper/
 │   ├── models/
@@ -123,6 +126,7 @@ Job Scraper/
 │   ├── profile_web.py           # Read-only timings of the job list page's queries
 │   ├── backfill_search.py       # Deep search backfill (longer window, more pages), lock-aware
 │   ├── search_coverage.py       # Read-only report: how often searches hit the page limit
+│   ├── train_title_filter.py    # Train config/title_model.json from the analyzed jobs (read-only DB)
 │   ├── skip_jobs.py             # Take jobs out of the analysis queue from a TSV list (--undo, --dry-run)
 │   ├── check_health.py          # Outage alert: Telegram when no search finished ok for N hours
 │   ├── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
@@ -139,6 +143,7 @@ Job Scraper/
 │   ├── location_filter.py       # check_location() for ATS postings (AR / LATAM)
 │   ├── seniority.py             # levels_above() for "Hide above my level"
 │   ├── metrics.py               # Prometheus metrics of /metrics (DB-derived scraper metrics, HTTP)
+│   ├── title_filter.py          # TitleFilter: skip out-of-scope titles before the detail fetch, likeliest first
 │   ├── search_window.py         # catchup_window(): look-back of a search after skipped runs
 │   ├── process_locks.py         # live_pid(): PID of a lock / deploy.pending file if it is running
 │   └── time_utils.py            # utc_now_iso() timestamp helper
@@ -168,6 +173,7 @@ Job Scraper/
     ├── test_metrics.py          # /metrics: access rules, DB-derived values, caching, HTTP metrics
     ├── test_observability.py    # observability/ files: script syntax, units, scrape targets
     ├── test_grafana_dashboard.py # Dashboard JSON valid, metrics exist in utils/metrics.py
+    ├── test_title_filter.py     # Title filter: always_skip / never_skip words, model score, queue order, training
     ├── test_skipped_jobs.py     # skipped_jobs: queue skips them, skip/undo, scripts/skip_jobs.py
     ├── test_check_health.py     # Outage alert: thresholds, state, reminders, Telegram mocked
     ├── test_backfill_search.py  # Deep search backfill: options, lock, waits for scraper / deploy
@@ -339,6 +345,21 @@ twice, `"<Group> AR"` (location Argentina, `remote` False) and `"<Group> LATAM"`
   `ABOVE_LEVEL_TITLE_TERMS` (Senior/Sr/Lead/Director/Head/Staff/Principal/Architect/Manager
   and Spanish equivalents), unless the title also matches `TARGET_LEVEL_TITLE_TERMS`
   (Jr/Junior/Ssr/Semi-senior/Trainee/Intern/Pasante). Applies to the web UI and `/api/shortlist`.
+
+### Title filter (`utils/title_filter.py`, `config/title_filter.json`, `config/title_model.json`)
+Before an analysis pass fetches anything, `KeywordMatcher._apply_title_filter()` looks at the title of
+every queued job (no request): `always_skip` words (Lead, Manager, Gerente, Sales, Marketing, Account
+Executive, Recruiter, Product Owner, Scrum Master...) skip it whatever else it says; `never_skip` words
+(Salesforce, ServiceNow, security, data, cloud, developer, `desarrollo`...) keep it; otherwise a model
+decides: each word / word pair has a weight, the title's score is the prior plus their sum, and a score
+below `min_score` (-1) skips it. Skipped jobs go to `skipped_jobs` (reason `title filter: ...`), the
+rest are analyzed likely ones (score >= 0) first, each group newest first. The model is trained on the
+analyzed jobs by `python -m scripts.train_title_filter` (read-only; hit = `weighted_score` >= 5; the
+`always_skip` titles are left out): by hand now and then, it prints a held-out check (newest 20%:
+~5% of the jobs scoring >= 29 are lost). Checked on the 946 queued titles reviewed by hand:
+83% of the out-of-scope ones skipped, 0% of the ones to keep, 20% of the doubtful ones. `TITLE_FILTER=false`
+turns it off; with no model file it is off with a warning. Review what it skipped:
+`python -m scripts.skip_jobs --list --like 'title filter%'`.
 
 ### Aggregators (`config/aggregators.json`)
 - Hand-checked list from the market analysis: `categories` (`job_board`,

@@ -110,6 +110,14 @@ class TestScript(SkipJobsCase):
             skip_jobs.run(path, self.db)
         self.assertEqual(skip_jobs.run(path, self.db, reason="sales")[0], 1)
 
+    def test_list_shows_reason_title_and_company(self):
+        self.storage.skip_jobs([("4000000002", "Sales Manager", "Acme", "title filter: score -4.0"),
+                                ("4000000003", "Marketing", "Beta", "hand")], "x")
+        total, rows = skip_jobs.list_skipped(self.db, 10, "title filter%")
+        self.assertEqual(total, 1)
+        self.assertEqual(rows[0][:3], ("title filter: score -4.0", "Sales Manager", "Acme"))
+        self.assertEqual(skip_jobs.list_skipped(self.db, 1, "%")[0], 2)
+
     def test_main_exit_codes(self):
         path = self.write("4000000002\tSales Manager\tAcme\tsales\n")
         with self.assertLogs(level=logging.INFO):

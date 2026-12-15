@@ -546,6 +546,23 @@ python -m scripts.backfill_apply_type --since 12h --min-score 5 --limit 50
 - Logs progress to `scraper.log` + stdout and ends with
   `Summary: easy_apply=… / external=… / closed=… / unknown=… / errors=…`.
 
+## Title filter (analysis queue)
+
+The analysis fetches one page per job and most of the time goes into waiting out HTTP 429s, so it
+looks at each queued job's **title** first and skips the ones that are out of scope (sales,
+marketing, admin, finance, HR, Lead / Manager / Gerente, ...). No request is needed for that. The
+words are in `config/title_filter.json` (`always_skip`, `never_skip`); for everything else a small
+model trained on the jobs already analyzed (`config/title_model.json`) scores the title. The rest
+are analyzed likeliest first. Skipped jobs are listed in `skipped_jobs` with the reason.
+
+```bash
+python -m scripts.skip_jobs --list --like 'title filter%'    # what was skipped
+python -m scripts.train_title_filter --dry-run               # retrain report, writes nothing
+python -m scripts.train_title_filter                         # retrain config/title_model.json
+```
+`TITLE_FILTER=false` in `.env` turns it off; `TITLE_FILTER_MIN_SCORE` overrides the threshold.
+Edit the word lists and the next pass uses them. Retrain by hand when the keywords or interests change.
+
 ## Skip jobs (take them out of the analysis queue)
 
 The analysis fetches one page per job, and most of the time goes into waiting out HTTP 429s, so

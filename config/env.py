@@ -152,6 +152,10 @@ def load_settings(environ):
         # Largest look-back (hours) of a search after skipped / failed runs; 0 = always
         # the template's own window (utils/search_window.py)
         "SEARCH_CATCHUP_MAX_HOURS": _float(environ, "SEARCH_CATCHUP_MAX_HOURS", 12, min_value=0),
+        # Title filter of the analysis queue (utils/title_filter.py): on by default; the
+        # threshold comes from config/title_model.json unless TITLE_FILTER_MIN_SCORE is set
+        "TITLE_FILTER": _bool(environ, "TITLE_FILTER", True),
+        "TITLE_FILTER_MIN_SCORE": _float(environ, "TITLE_FILTER_MIN_SCORE", None),
         # Outage alert (scripts/check_health.py): hours without a finished search
         # before alerting, and hours between reminders while it lasts
         "HEALTH_MAX_HOURS": _float(environ, "HEALTH_MAX_HOURS", 3, min_value=0.5),
@@ -200,3 +204,5 @@ ANALYSIS_MAX_MINUTES = _settings["ANALYSIS_MAX_MINUTES"]
 HEALTH_MAX_HOURS = _settings["HEALTH_MAX_HOURS"]
 HEALTH_REMIND_HOURS = _settings["HEALTH_REMIND_HOURS"]
 SEARCH_CATCHUP_MAX_HOURS = _settings["SEARCH_CATCHUP_MAX_HOURS"]
+TITLE_FILTER = _settings["TITLE_FILTER"]
+TITLE_FILTER_MIN_SCORE = _settings["TITLE_FILTER_MIN_SCORE"]

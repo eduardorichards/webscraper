@@ -10,13 +10,14 @@ from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 
 from config.env import (ANALYSIS_MAX_MINUTES, LOG_DIR, LOG_LEVEL, SEARCH_CATCHUP_MAX_HOURS,
-                        SEARCH_MIN_DELAY, SEARCH_MAX_DELAY)
+                        SEARCH_MIN_DELAY, SEARCH_MAX_DELAY, TITLE_FILTER, TITLE_FILTER_MIN_SCORE)
 from scraper import JobScraper, SearchConfig
 from scraper.models.keyword_config import KeywordConfig
 from scraper.core.keyword_matcher import KeywordMatcher
 from utils.process_locks import live_pid
 from utils.search_window import catchup_window
 from utils.sqlite_storage import SQLiteStorage
+from utils.title_filter import TitleFilter
 from utils.time_utils import utc_now_iso
 
 
@@ -177,7 +178,8 @@ def analyze_keywords(keywords=None, weights=None, top_n=20, since=None,
 
     # Initialize storage and matcher
     storage = SQLiteStorage()
-    matcher = KeywordMatcher(storage, keyword_config)
+    title_filter = TitleFilter.load(min_score=TITLE_FILTER_MIN_SCORE) if TITLE_FILTER else None
+    matcher = KeywordMatcher(storage, keyword_config, title_filter=title_filter)
 
     # Run analysis
     results = matcher.analyze_jobs(since=since, max_minutes=max_minutes,

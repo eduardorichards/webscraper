@@ -8,6 +8,10 @@ and lines starting with `#` are ignored. Invalid IDs and jobs that already have 
 
 Usage:
     python -m scripts.skip_jobs FILE [--reason TEXT] [--dry-run] [--undo] [--db PATH]
+    python -m scripts.skip_jobs --list [--limit N] [--like 'title filter%']   # read-only review
+
+`--list` prints the skipped jobs (newest first): reason, title, company. It is how the title
+filter's decisions are reviewed.
 
 A job's `job_searches` rows stay; it simply has no `job_posts` row and is no longer in the
 queue, so it doesn't show in the web UI (like aggregator jobs). Quick write, no lock needed
@@ -75,15 +79,44 @@ def run(path, db_file, reason=None, dry_run=False, undo=False):
     return changed, len(jobs), invalid
 
 
+def list_skipped(db_file, limit, like):
+    """Rows of skipped_jobs (newest first), read-only."""
+    conn = sqlite3.connect(Path(db_file).resolve().as_uri() + "?mode=ro", uri=True, timeout=60)
+    try:
+        total = conn.execute("SELECT COUNT(*) FROM skipped_jobs WHERE reason LIKE ?",
+                             (like,)).fetchone()[0]
+        rows = conn.execute(
+            "SELECT reason, title, company, skipped_at FROM skipped_jobs WHERE reason LIKE ?"
+            " ORDER BY skipped_at DESC, rowid DESC LIMIT ?", (like, limit)).fetchall()
+    finally:
+        conn.close()
+    return total, rows
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("file", help="tab-separated file of jobs")
+    parser.add_argument("file", nargs="?", help="tab-separated file of jobs")
+    parser.add_argument("--list", action="store_true", help="list the skipped jobs (read-only)")
+    parser.add_argument("--limit", type=int, default=200, help="rows for --list (default 200)")
+    parser.add_argument("--like", default="%", help="reason filter for --list (SQL LIKE)")
     parser.add_argument("--reason", help="reason for lines that have none")
     parser.add_argument("--dry-run", action="store_true", help="count only, change nothing")
     parser.add_argument("--undo", action="store_true", help="put the listed jobs back")
     parser.add_argument("--db", default=str(DB_PATH), help="database file")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.list:
+        try:
+            total, rows = list_skipped(args.db, args.limit, args.like)
+        except sqlite3.Error as e:
+            logger.error("Could not read skipped_jobs: %s", e)
+            return 1
+        print("%d skipped jobs match; showing %d" % (total, len(rows)))
+        for reason, title, company, at in rows:
+            print("%s | %s | %s | %s" % (at, reason, title, company))
+        return 0
+    if not args.file:
+        parser.error("a FILE is required (or --list)")
     try:
         changed, listed, invalid = run(args.file, args.db, args.reason, args.dry_run, args.undo)
     except (OSError, ValueError, sqlite3.Error, SchemaOutdated) as e:
