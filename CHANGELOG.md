@@ -6,6 +6,8 @@ and mention anything that needs action on deploy.
 
 ## 2026-12-15
 
+- #29 `observability/install.sh`: fixed `tmp: unbound variable` on exit and the targets list of
+  `--status` (read with python3 instead of sed). Re-running the script is safe.
 - #28 Catch-up window: each LinkedIn search template looks back from its last ok run (plus 1 h)
   instead of a fixed 2 h, up to `SEARCH_CATCHUP_MAX_HOURS` (12; 0 = off), so skipped or failed runs
   (a deploy, a 429 block) don't leave a gap in the postings. Unchanged at the normal hourly
