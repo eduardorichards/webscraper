@@ -6,6 +6,11 @@ and mention anything that needs action on deploy.
 
 ## 2026-12-15
 
+- #22 Outage alert: `scripts/check_health.py` (cron every 30 min) sends a Telegram message when no
+  LinkedIn search has finished `ok` for `HEALTH_MAX_HOURS` (3), reminders every
+  `HEALTH_REMIND_HOURS` (24), and a message on recovery. Reads `search_runs` read-only, reuses
+  `.deploy-notify`, quiet during pending deploys. On deploy: add the cron line from the README
+  ("Outage alert") to the server's crontab; nothing is sent until then.
 - #21 SQLite now runs in WAL mode: `migrate()` (run by every deploy, scraper idle) switches the
   database with `PRAGMA journal_mode=WAL` and empties the `-wal` file at the end. Readers and
   writers (search + analysis + web app) no longer block each other, so a slow page can't make a

@@ -71,6 +71,7 @@ cron via `run_scraper.sh --source ats` (see "Cron").
 | `SEARCH_MAX_PAGES` | `4` | Result pages per search template (1–100): first page + "See more jobs" pages |
 | `ATS_MIN_DELAY` / `ATS_MAX_DELAY` | `1` / `2` | Random delay (s) between companies with `--source ats` |
 | `ANALYSIS_MAX_MINUTES` | `45` | Time budget (min, 0 = no limit) of one `--phase analyze` pass |
+| `HEALTH_MAX_HOURS` / `HEALTH_REMIND_HOURS` | `3` / `24` | Outage alert: hours without a finished search before alerting (≥ 0.5) / between reminders (≥ 1) |
 
 Relative `DB_PATH` / `LOG_DIR` resolve from the project root. Empty or unset variables use
 the default; invalid values raise `ConfigError` at startup. Real environment variables take
@@ -121,6 +122,7 @@ Job Scraper/
 │   ├── profile_web.py           # Read-only timings of the job list page's queries
 │   ├── backfill_search.py       # Deep search backfill (longer window, more pages), lock-aware
 │   ├── search_coverage.py       # Read-only report: how often searches hit the page limit
+│   ├── check_health.py          # Outage alert: Telegram when no search finished ok for N hours
 │   ├── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
 │   └── migrate.py               # Apply pending schema migrations (run by deploy.sh)
 ├── utils/
@@ -154,6 +156,7 @@ Job Scraper/
     │                            # (Flask test client)
     ├── test_backfill_apply_type.py # Backfill selection, no-overwrite, lock (HTTP mocked)
     ├── test_search_coverage.py  # Page-limit coverage report (temp DB)
+    ├── test_check_health.py     # Outage alert: thresholds, state, reminders, Telegram mocked
     ├── test_backfill_search.py  # Deep search backfill: options, lock, waits for scraper / deploy
     ├── test_pagination.py       # "See more jobs" pagination, 429, search_runs pages (HTTP mocked)
     ├── test_job_ids.py          # 10-digit job ID extraction/validation
@@ -973,7 +976,7 @@ Paths below are under `LOG_DIR` (default `data/logs`); level set by `LOG_LEVEL`.
 1. **Jobs per search**: at most 60 + 10 × (`SEARCH_MAX_PAGES` − 1) per run (90 by default)
 2. **Rate limiting**: May get blocked if running too frequently
 3. **`job_function`**: not available on logged-out pages since ~2026-10-01
-4. **No outage alerting** yet (no alert when no `search_runs` row is `ok` for N hours)
+4. **Outage alert** is a cron job (`scripts/check_health.py`, see "Outage alert"); it only watches that a LinkedIn search finished; a stuck analysis queue isn't checked yet
 
 ## Dependencies
 - `requests` - HTTP requests
@@ -1100,6 +1103,8 @@ crontab -e
 */15 * * * * /home/edu/job-scraper/current/run_scraper.sh --phase analyze
 # ATS boards (Greenhouse / Lever / Ashby), once a day:
 45 6 * * * /home/edu/job-scraper/current/run_scraper.sh --source ats
+# Outage alert (Telegram), every 30 min:
+*/30 * * * * cd /home/edu/job-scraper/current && venv/bin/python -m scripts.check_health >> data/logs/cron.log 2>&1
 # (releases mode; before the switch the path is /home/edu/job-scraper/run_scraper.sh)
 ```
 `run_scraper.sh` loads `.env` (if present), activates the virtualenv, acquires a PID lock, runs
@@ -1135,6 +1140,16 @@ held the lock, or LinkedIn indexed a posting late. The overlap costs no detail r
 (`get_jobs_without_analysis()` only returns IDs without a `job_posts` row), but each repeat hit
 adds a `job_searches` row (~2.85 rows per job before the change, 428k rows / 83 MB locally).
 Two consecutive skipped runs can still leave a gap.
+
+### Outage alert (`scripts/check_health.py`)
+Cron every 30 min. Reads `search_runs` read-only: the newest `ok` run whose template isn't
+`ats:...` must have finished less than `HEALTH_MAX_HOURS` (3) ago. Otherwise one Telegram alert
+(token and chat from `.deploy-notify`, found by `NOTIFY_FILE`, `<root>/.deploy-notify` or, in the
+release layout, `<root>/../../.deploy-notify`), a reminder every `HEALTH_REMIND_HOURS` (24) and a
+"recovered" message. State: `LOG_DIR/health.state` (`<alert time> <last message time>`); it is
+written only after a message went out, so a failed send is retried. Quiet while `deploy.pending`
+names a live worker, with no history, or without a database. `--dry-run` logs without sending.
+The token is never logged (errors are scrubbed). Covered by `tests/test_check_health.py`.
 
 ### systemd (Flask web app)
 ```bash
