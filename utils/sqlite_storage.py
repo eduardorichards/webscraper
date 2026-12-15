@@ -428,8 +428,46 @@ class SQLiteStorage:
         LEFT JOIN job_posts jp ON uj.linkedin_job_id = jp.linkedin_job_id
         WHERE uj.row_num <= 2
           AND jp.linkedin_job_id IS NULL
+          AND uj.linkedin_job_id NOT IN (SELECT linkedin_job_id FROM skipped_jobs)
     """
     _AGGREGATOR_CLAUSE = "uj.company IN (SELECT company FROM aggregator_companies)"
+
+    def skip_jobs(self, jobs, reason):
+        """Take jobs out of the analysis queue: their detail page is never fetched.
+
+        jobs: iterable of (linkedin_job_id, title, company, reason or None); a row's own
+        reason wins over `reason`. Already skipped jobs and jobs that already have a
+        job_posts row are left alone. Returns the number of jobs added. Reversible with
+        unskip_jobs(); nothing else is touched (the job_searches rows stay)."""
+        now = utc_now_iso()
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
+        try:
+            added = 0
+            for job_id, title, company, own_reason in jobs:
+                cursor = conn.execute(
+                    "INSERT OR IGNORE INTO skipped_jobs"
+                    " (linkedin_job_id, title, company, reason, skipped_at)"
+                    " SELECT ?, ?, ?, ?, ?"
+                    " WHERE NOT EXISTS (SELECT 1 FROM job_posts WHERE linkedin_job_id = ?)",
+                    (job_id, title, company, own_reason or reason, now, job_id))
+                added += cursor.rowcount
+            conn.commit()
+            return added
+        finally:
+            conn.close()
+
+    def unskip_jobs(self, job_ids):
+        """Put skipped jobs back in the queue; returns how many were skipped."""
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
+        try:
+            removed = 0
+            for job_id in job_ids:
+                removed += conn.execute(
+                    "DELETE FROM skipped_jobs WHERE linkedin_job_id = ?", (job_id,)).rowcount
+            conn.commit()
+            return removed
+        finally:
+            conn.close()
 
     def get_jobs_without_analysis(self, exclude_aggregators=True):
         """

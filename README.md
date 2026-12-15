@@ -546,6 +546,23 @@ python -m scripts.backfill_apply_type --since 12h --min-score 5 --limit 50
 - Logs progress to `scraper.log` + stdout and ends with
   `Summary: easy_apply=… / external=… / closed=… / unknown=… / errors=…`.
 
+## Skip jobs (take them out of the analysis queue)
+
+The analysis fetches one page per job, and most of the time goes into waiting out HTTP 429s, so
+jobs that will never matter (sales, marketing, admin...) only slow down the ones that do.
+`scripts/skip_jobs.py` takes a list of jobs out of the queue; they are never fetched and have no
+`job_posts` row (they don't show in the web UI).
+
+```bash
+python -m scripts.skip_jobs jobs.tsv --dry-run     # count what would change
+python -m scripts.skip_jobs jobs.tsv               # skip them
+python -m scripts.skip_jobs jobs.tsv --undo        # put them back in the queue
+```
+`jobs.tsv` has one job per line: `id <TAB> title <TAB> company <TAB> reason` (only the id is
+required; pass `--reason` for lines without one). The reason and the title are stored in
+`skipped_jobs`, so the list can be reviewed later. A quick write with no lock; the schema
+migration (the deploy) must have run first.
+
 ## Export to CSV
 
 Export analyzed jobs to CSV (deduplicated - removes duplicate remote postings):

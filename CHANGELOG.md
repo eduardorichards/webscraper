@@ -6,6 +6,11 @@ and mention anything that needs action on deploy.
 
 ## 2026-12-15
 
+- #31 New `skipped_jobs` table (migration 3, empty) and `scripts/skip_jobs.py`: jobs listed in a
+  TSV file leave the analysis queue (never fetched, no `job_posts` row, reversible with `--undo`).
+  For hand-picked out-of-scope titles now and a title filter later. New metric
+  `jobscraper_skipped_jobs` and a Grafana stat. **Action:** after the deploy, run the script on the
+  server with the list.
 - #29 `observability/install.sh`: fixed `tmp: unbound variable` on exit and the targets list of
   `--status` (read with python3 instead of sed). Re-running the script is safe.
 - #28 Catch-up window: each LinkedIn search template looks back from its last ok run (plus 1 h)

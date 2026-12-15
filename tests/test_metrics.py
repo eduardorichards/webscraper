@@ -163,6 +163,14 @@ class TestRunMetrics(MetricsTestCase):
         self.sql("INSERT INTO job_posts (linkedin_job_id, date_time) VALUES ('1', 'x')")
         self.assertEqual(value(self.samples(), "jobscraper_jobs"), 1)
 
+    def test_no_skipped_jobs(self):
+        self.assertEqual(value(self.samples(), "jobscraper_skipped_jobs"), 0)
+
+    def test_skipped_jobs_count(self):
+        self.sql("INSERT INTO skipped_jobs (linkedin_job_id, reason, skipped_at)"
+                 " VALUES ('4000000001', 'sales', '2026-12-15T10:00:00Z')")
+        self.assertEqual(value(self.samples(), "jobscraper_skipped_jobs"), 1)
+
 
 class TestQueueStats(MetricsTestCase):
     def add_hit(self, job_id, title, company, scraped_at):

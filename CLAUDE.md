@@ -123,6 +123,7 @@ Job Scraper/
 │   ├── profile_web.py           # Read-only timings of the job list page's queries
 │   ├── backfill_search.py       # Deep search backfill (longer window, more pages), lock-aware
 │   ├── search_coverage.py       # Read-only report: how often searches hit the page limit
+│   ├── skip_jobs.py             # Take jobs out of the analysis queue from a TSV list (--undo, --dry-run)
 │   ├── check_health.py          # Outage alert: Telegram when no search finished ok for N hours
 │   ├── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
 │   └── migrate.py               # Apply pending schema migrations (run by deploy.sh)
@@ -167,6 +168,7 @@ Job Scraper/
     ├── test_metrics.py          # /metrics: access rules, DB-derived values, caching, HTTP metrics
     ├── test_observability.py    # observability/ files: script syntax, units, scrape targets
     ├── test_grafana_dashboard.py # Dashboard JSON valid, metrics exist in utils/metrics.py
+    ├── test_skipped_jobs.py     # skipped_jobs: queue skips them, skip/undo, scripts/skip_jobs.py
     ├── test_check_health.py     # Outage alert: thresholds, state, reminders, Telegram mocked
     ├── test_backfill_search.py  # Deep search backfill: options, lock, waits for scraper / deploy
     ├── test_pagination.py       # "See more jobs" pagination, 429, search_runs pages (HTTP mocked)
@@ -623,6 +625,23 @@ CREATE TABLE aggregator_companies (
   so their search hits are stored but the job page is never fetched and they get no
   `job_posts` row (so they don't appear in the UI even with the filter off).
   `count_skipped_aggregator_jobs(since)` counts pending ones first seen at/after `since`.
+
+### skipped_jobs table
+Jobs whose detail page is deliberately never fetched (hand-picked, or by a future title filter).
+Added by migration 3 (empty). `_PENDING_JOBS_SQL` leaves them out of the queue, so they get no
+`job_posts` row and don't show in the web UI (like aggregator jobs); their `job_searches` rows stay.
+`SQLiteStorage.skip_jobs(jobs, reason)` / `unskip_jobs(ids)`; `python -m scripts.skip_jobs FILE
+[--reason TEXT] [--dry-run] [--undo]` (TSV: id, title, company, reason; a job that already has a
+`job_posts` row is never marked). Reversible: delete the row and the job is back in the queue.
+Metric `jobscraper_skipped_jobs`.
+```sql
+CREATE TABLE skipped_jobs (
+    linkedin_job_id TEXT PRIMARY KEY,
+    title TEXT, company TEXT,
+    reason TEXT NOT NULL,              -- why it was skipped
+    skipped_at TEXT NOT NULL           -- UTC ISO-8601
+)
+```
 
 ### companies table
 Synced from `config/companies.json` by `migrate()` (inserts/updates config fields, deletes
