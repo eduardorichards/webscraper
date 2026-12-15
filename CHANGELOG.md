@@ -6,6 +6,11 @@ and mention anything that needs action on deploy.
 
 ## 2026-12-15
 
+- #28 Catch-up window: each LinkedIn search template looks back from its last ok run (plus 1 h)
+  instead of a fixed 2 h, up to `SEARCH_CATCHUP_MAX_HOURS` (12; 0 = off), so skipped or failed runs
+  (a deploy, a 429 block) don't leave a gap in the postings. Unchanged at the normal hourly
+  cadence. `time_posted` accepts seconds (`f_TPR=r<seconds>`, checked on LinkedIn). Expect extra
+  detail requests right after an outage.
 - #25 New `observability/`: `install.sh` installs VictoriaMetrics (90 days, scrapes `/metrics`,
   node_exporter and itself every 30 s) and node_exporter as systemd services on the server, pinned
   binaries with checksums, listening on the Tailscale IP / localhost only. Nothing changes in the

@@ -114,6 +114,17 @@ the database at the same time: a run that starts while another one holds the loc
 already running (PID …), skipping run (…)` and exits. Keep the ATS run away from `:00`, when
 the hourly LinkedIn run starts; a skipped ATS run only happens again the next day.
 
+### Catch-up window
+
+Each LinkedIn search template looks back `time_posted` (2 h) and runs hourly. When runs are skipped
+(a deploy) or fail (a 429 block), that one-hour overlap is not enough. Before searching,
+`multiple_search()` reads when each template's last ok run started and widens its window to
+`time since that run + 1 h`, up to `SEARCH_CATCHUP_MAX_HOURS` (12; `0` turns it off). With the
+normal cadence nothing changes; after two skipped runs the window is about 4 h. A widened window
+is logged as `Catch-up window of N h for '<template>'`. The postings it brings add detail requests
+and may hit the page limit more often (`scripts/search_coverage.py`). Needs LinkedIn to take any
+`f_TPR=r<seconds>` (checked 2026-12-15: 10800 and 14400 gave more results than 3600).
+
 ### Run a single custom search
 ```python
 from scraper import JobScraper, SearchConfig
@@ -156,6 +167,7 @@ the project root (see `.env.example`). Without a `.env`, the defaults below appl
 | `RETRY_DELAY` | `60` | Wait (s) before retrying after HTTP 429 |
 | `MAX_RETRIES` | `3` | Max retries per job on HTTP 429 |
 | `SEARCH_MIN_DELAY` / `SEARCH_MAX_DELAY` | `2` / `4` | Random delay (s) between search templates and between result pages |
+| `SEARCH_CATCHUP_MAX_HOURS` | `12` | Largest look-back (h) of a search after skipped or failed runs; `0` = always its own window (see "Catch-up window") |
 | `SEARCH_MAX_PAGES` | `4` | Result pages per search template (1–100): first page + "See more jobs" pages |
 | `ATS_MIN_DELAY` / `ATS_MAX_DELAY` | `1` / `2` | Random delay (s) between companies with `--source ats` |
 | `ANALYSIS_MAX_MINUTES` | `45` | Time budget (min, 0 = no limit) of one `--phase analyze` pass; the rest waits for the next pass |
