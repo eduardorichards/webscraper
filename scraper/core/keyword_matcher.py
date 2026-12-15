@@ -15,9 +15,10 @@ logger = logging.getLogger(__name__)
 class KeywordMatcher:
     """Orchestrates the keyword matching workflow."""
 
-    def __init__(self, sqlite_storage, keyword_config):
+    def __init__(self, sqlite_storage, keyword_config, title_filter=None):
         self.storage = sqlite_storage
         self.keyword_config = keyword_config
+        self.title_filter = title_filter  # utils.title_filter.TitleFilter, or None (off)
         self.detail_scraper = DetailScraper()
         self.analyzer = KeywordAnalyzer(keyword_config)
 
@@ -41,6 +42,7 @@ class KeywordMatcher:
             list[MatchResult]: Results sorted by weighted_score descending
         """
         jobs = self.storage.get_jobs_without_analysis(exclude_aggregators=True)
+        jobs = self._apply_title_filter(jobs)
         skipped = self.storage.count_skipped_aggregator_jobs(since=since)
         logger.info(
             "Skipped %d detail fetches for aggregator companies%s",
@@ -117,6 +119,18 @@ class KeywordMatcher:
         logger.info(self.detail_scraper.stats.summary())
 
         return results
+
+    def _apply_title_filter(self, jobs):
+        """Drop the queued jobs whose title says they are out of scope (recorded in
+        skipped_jobs, so they are not looked at again) and put the likely ones first."""
+        if not self.title_filter or not jobs:
+            return jobs
+        kept, skipped = self.title_filter.split_queue(jobs)
+        if skipped:
+            self.storage.skip_jobs(skipped, "title filter")
+        logger.info("Title filter: skipped %d of %d queued jobs, %d left to analyze",
+                    len(skipped), len(jobs), len(kept))
+        return kept
 
     def get_ranked_jobs(self, min_score=0, min_keywords=0, limit=None):
         """Get previously analyzed jobs, ranked by score."""

@@ -121,7 +121,7 @@
       "gridPos": {
         "x": 16,
         "y": 0,
-        "w": 8,
+        "w": 4,
         "h": 7
       },
       "fieldConfig": {
@@ -566,6 +566,38 @@
         "overrides": []
       },
       "options": {}
+    },
+    {
+      "id": 16,
+      "title": "Jobs skipped from the queue",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoria"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "jobscraper_skipped_jobs",
+          "legendFormat": "",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoria"
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {},
+      "description": "Taken out of the analysis queue on purpose (scripts/skip_jobs.py)."
     }
   ]
 }

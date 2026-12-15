@@ -303,11 +303,27 @@ def add_job_summary_cache(cursor):
                    " ON job_summary_cache(title, company)")
 
 
+def add_skipped_jobs(cursor):
+    """Jobs whose detail page is deliberately not fetched (see SQLiteStorage.skip_jobs).
+    Only creates the empty table. Backward compatible: the previous release ignores it
+    and keeps fetching those jobs."""
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS skipped_jobs (
+        linkedin_job_id TEXT PRIMARY KEY,
+        title TEXT,
+        company TEXT,
+        reason TEXT NOT NULL,
+        skipped_at TEXT NOT NULL
+    )
+    """)
+
+
 MIGRATIONS = [
     Migration(1, "baseline", baseline, heavy=False),
     Migration(2, "job_summary_cache", add_job_summary_cache, heavy=False),
+    Migration(3, "skipped_jobs", add_skipped_jobs, heavy=False),
     # Append new migrations here (see the rules above), e.g.
-    # Migration(3, "add_foo_column", add_foo_column, heavy=False),
+    # Migration(4, "add_foo_column", add_foo_column, heavy=False),
 ]
 
 

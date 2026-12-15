@@ -119,6 +119,7 @@ class ScraperCollector:
                 "last_ok": dict(conn.execute(LAST_OK_QUERY).fetchall()),
                 "jobs": conn.execute("SELECT COUNT(*) FROM job_posts").fetchone()[0],
                 "schema": db_migrations.applied_version(conn),
+                "skipped": conn.execute("SELECT COUNT(*) FROM skipped_jobs").fetchone()[0],
             }
         finally:
             conn.close()
@@ -211,6 +212,10 @@ class ScraperCollector:
                                     value=data["jobs"])
             yield GaugeMetricFamily("jobscraper_schema_version", "Applied schema version",
                                     value=data["schema"])
+            yield GaugeMetricFamily(
+                "jobscraper_skipped_jobs",
+                "Jobs taken out of the analysis queue (scripts/skip_jobs.py)",
+                value=data["skipped"])
 
         if queue:
             pending, oldest = queue

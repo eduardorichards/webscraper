@@ -546,6 +546,40 @@ python -m scripts.backfill_apply_type --since 12h --min-score 5 --limit 50
 - Logs progress to `scraper.log` + stdout and ends with
   `Summary: easy_apply=… / external=… / closed=… / unknown=… / errors=…`.
 
+## Title filter (analysis queue)
+
+The analysis fetches one page per job and most of the time goes into waiting out HTTP 429s, so it
+looks at each queued job's **title** first and skips the ones that are out of scope (sales,
+marketing, admin, finance, HR, Lead / Manager / Gerente, ...). No request is needed for that. The
+words are in `config/title_filter.json` (`always_skip`, `never_skip`); for everything else a small
+model trained on the jobs already analyzed (`config/title_model.json`) scores the title. The rest
+are analyzed likeliest first. Skipped jobs are listed in `skipped_jobs` with the reason.
+
+```bash
+python -m scripts.skip_jobs --list --like 'title filter%'    # what was skipped
+python -m scripts.train_title_filter --dry-run               # retrain report, writes nothing
+python -m scripts.train_title_filter                         # retrain config/title_model.json
+```
+`TITLE_FILTER=false` in `.env` turns it off; `TITLE_FILTER_MIN_SCORE` overrides the threshold.
+Edit the word lists and the next pass uses them. Retrain by hand when the keywords or interests change.
+
+## Skip jobs (take them out of the analysis queue)
+
+The analysis fetches one page per job, and most of the time goes into waiting out HTTP 429s, so
+jobs that will never matter (sales, marketing, admin...) only slow down the ones that do.
+`scripts/skip_jobs.py` takes a list of jobs out of the queue; they are never fetched and have no
+`job_posts` row (they don't show in the web UI).
+
+```bash
+python -m scripts.skip_jobs jobs.tsv --dry-run     # count what would change
+python -m scripts.skip_jobs jobs.tsv               # skip them
+python -m scripts.skip_jobs jobs.tsv --undo        # put them back in the queue
+```
+`jobs.tsv` has one job per line: `id <TAB> title <TAB> company <TAB> reason` (only the id is
+required; pass `--reason` for lines without one). The reason and the title are stored in
+`skipped_jobs`, so the list can be reviewed later. A quick write with no lock; the schema
+migration (the deploy) must have run first.
+
 ## Export to CSV
 
 Export analyzed jobs to CSV (deduplicated - removes duplicate remote postings):
