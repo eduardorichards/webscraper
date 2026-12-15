@@ -135,6 +135,7 @@ Job Scraper/
 │   ├── location_filter.py       # check_location() for ATS postings (AR / LATAM)
 │   ├── seniority.py             # levels_above() for "Hide above my level"
 │   ├── metrics.py               # Prometheus metrics of /metrics (DB-derived scraper metrics, HTTP)
+│   ├── process_locks.py         # live_pid(): PID of a lock / deploy.pending file if it is running
 │   └── time_utils.py            # utc_now_iso() timestamp helper
 ├── data/
 │   ├── database/jobs_master.db  # SQLite database
@@ -157,6 +158,7 @@ Job Scraper/
     │                            # (Flask test client)
     ├── test_backfill_apply_type.py # Backfill selection, no-overwrite, lock (HTTP mocked)
     ├── test_search_coverage.py  # Page-limit coverage report (temp DB)
+    ├── test_process_locks.py    # live_pid(); the analysis pass yields to a pending deploy
     ├── test_metrics.py          # /metrics: access rules, DB-derived values, caching, HTTP metrics
     ├── test_check_health.py     # Outage alert: thresholds, state, reminders, Telegram mocked
     ├── test_backfill_search.py  # Deep search backfill: options, lock, waits for scraper / deploy
@@ -1132,7 +1134,12 @@ arguments log as before.
 so a busy hour took 2-5 h) has its own `analysis.lock`; searches and ATS runs use `scraper.lock`.
 A slow analysis never makes a search skip, and one that is still running makes the next
 `*/15` call skip. Each pass stops before its next job after `ANALYSIS_MAX_MINUTES` (45) and the
-next pass picks up the rest (jobs without a `job_posts` row). Everything that must run alone
+next pass picks up the rest (jobs without a `job_posts` row). A `--phase analyze` pass also stops
+before its next job when `deploy.pending` names a live worker (`main.deploy_pending_reason()`,
+passed as `should_stop` to `KeywordMatcher.analyze_jobs()`): the deploy waits for the analysis
+lock and the searches skip while it is pending, so waiting out the 45 min budget cost two or
+three hourly searches per merge. A bare run and the backfills don't yield (a deploy waits for
+them). Everything that must run alone
 takes both locks, always `scraper.lock` first and `analysis.lock` second: `deploy.sh` (the
 worker waits for both), `scripts/migrate.py` (heavy, by hand), `scripts/backfill_search.py` and
 `scripts/backfill_apply_type.py` (`acquire_both()` / `release_both()` in

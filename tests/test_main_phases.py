@@ -58,12 +58,14 @@ class TestRun(unittest.TestCase):
         with mock.patch.object(main, "ANALYSIS_MAX_MINUTES", 30):
             main.run(main.parse_args(["--phase", "analyze"]))
         self.assertEqual(self._called(), ["analyze_keywords"])
-        self.parent.analyze_keywords.assert_called_once_with(max_minutes=30)
+        self.parent.analyze_keywords.assert_called_once_with(
+            max_minutes=30, should_stop=main.deploy_pending_reason)
 
     def test_analyze_with_budget_zero_is_unlimited(self):
         with mock.patch.object(main, "ANALYSIS_MAX_MINUTES", 0):
             main.run(main.parse_args(["--phase", "analyze"]))
-        self.parent.analyze_keywords.assert_called_once_with(max_minutes=None)
+        self.parent.analyze_keywords.assert_called_once_with(
+            max_minutes=None, should_stop=main.deploy_pending_reason)
 
     def test_ats_only(self):
         main.run(main.parse_args(["--source", "ats"]))

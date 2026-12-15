@@ -6,6 +6,11 @@ and mention anything that needs action on deploy.
 
 ## 2026-12-15
 
+- #24 The `--phase analyze` pass stops before its next job when a deploy is pending
+  (`deploy.pending` names a live worker). Before, the deploy waited for the pass to use up its 45
+  min budget, and the hourly searches skip while a deploy is pending: two merges on 2026-12-15 cost
+  two searches in a row (a gap in the postings). Bare runs and the backfills don't yield. New
+  `utils/process_locks.py` (`live_pid()`), also used by `/metrics`. No action on deploy.
 - #23 `GET /metrics` in the web app (Prometheus format): scraper totals read from the database
   (runs by source and status, new jobs, per-template counters, last ok run, analysis queue size and
   oldest job, database / WAL size, locks, pending deploy) and the web app's own request count and

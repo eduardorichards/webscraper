@@ -15,7 +15,6 @@ A failing query keeps the last good values and sets `jobscraper_collect_errors` 
 """
 import ipaddress
 import logging
-import os
 import sqlite3
 import threading
 import time
@@ -26,6 +25,7 @@ from prometheus_client import CollectorRegistry, Counter, Histogram, ProcessColl
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 
 from utils import db_migrations
+from utils.process_locks import live_pid
 from utils.sqlite_storage import SQLiteStorage
 
 logger = logging.getLogger(__name__)
@@ -82,24 +82,9 @@ def parse_utc_seconds(value):
         return None
 
 
-def pid_alive(pid):
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def lock_held(path):
     """1 if the lock file names a running process (run_scraper.sh's `<pid>` format)."""
-    try:
-        return int(pid_alive(int(Path(path).read_text().split()[0])))
-    except (OSError, ValueError, IndexError):
-        return 0
+    return int(live_pid(path) is not None)
 
 
 class ScraperCollector:
