@@ -86,7 +86,16 @@ crontab -e
 */15 * * * * /home/edu/job-scraper/run_scraper.sh --phase analyze
 # ATS boards (Greenhouse / Lever / Ashby), once a day:
 45 6 * * * /home/edu/job-scraper/run_scraper.sh --source ats
+# Outage alert: Telegram message if no LinkedIn search finished ok for 3 h (see below):
+*/30 * * * * cd /home/edu/job-scraper && venv/bin/python -m scripts.check_health >> data/logs/cron.log 2>&1
 ```
+
+**Outage alert.** `scripts/check_health.py` reads `search_runs` (read-only) and sends a Telegram
+message when no LinkedIn search has finished `ok` for `HEALTH_MAX_HOURS` (ATS runs don't count),
+a reminder every `HEALTH_REMIND_HOURS` while it lasts, and a "recovered" message. It uses the
+same `.deploy-notify` as the deploy (see "Deploy notifications"), keeps its state in
+`LOG_DIR/health.state`, and says nothing while a deploy is pending. Try it with
+`venv/bin/python -m scripts.check_health --dry-run`.
 
 **Why two LinkedIn lines.** The detail pages are slow (LinkedIn answers HTTP 429 on many of
 them and each costs a 60 s wait), so the analysis of a busy hour can last hours. In one run
@@ -148,6 +157,7 @@ the project root (see `.env.example`). Without a `.env`, the defaults below appl
 | `SEARCH_MAX_PAGES` | `4` | Result pages per search template (1–100): first page + "See more jobs" pages |
 | `ATS_MIN_DELAY` / `ATS_MAX_DELAY` | `1` / `2` | Random delay (s) between companies with `--source ats` |
 | `ANALYSIS_MAX_MINUTES` | `45` | Time budget (min, 0 = no limit) of one `--phase analyze` pass; the rest waits for the next pass |
+| `HEALTH_MAX_HOURS` / `HEALTH_REMIND_HOURS` | `3` / `24` | Outage alert (`scripts/check_health.py`): hours without a finished search before the alert (≥ 0.5), and between reminders (≥ 1) |
 
 Relative `DB_PATH` / `LOG_DIR` resolve from the project root. Empty or unset variables use
 the default; invalid values raise `ConfigError` at startup. Real environment variables take

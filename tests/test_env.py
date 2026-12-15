@@ -38,6 +38,8 @@ class TestDefaults(unittest.TestCase):
             "ATS_MIN_DELAY": 1,
             "ATS_MAX_DELAY": 2,
             "ANALYSIS_MAX_MINUTES": 45,
+            "HEALTH_MAX_HOURS": 3,
+            "HEALTH_REMIND_HOURS": 24,
         })
 
     def test_empty_values_use_defaults(self):
@@ -152,6 +154,7 @@ class TestInvalidValues(unittest.TestCase):
         self.assertConfigError({"BATCH_SIZE": "0"}, "BATCH_SIZE", ">= 1")
 
     def test_negative_analysis_budget(self):
+        self.assertConfigError({"HEALTH_MAX_HOURS": "0.1"}, "HEALTH_MAX_HOURS", ">= 0.5")
         self.assertConfigError({"ANALYSIS_MAX_MINUTES": "-1"}, "ANALYSIS_MAX_MINUTES", ">= 0")
         self.assertConfigError({"ANALYSIS_MAX_MINUTES": "soon"},
                                "ANALYSIS_MAX_MINUTES must be an integer")
