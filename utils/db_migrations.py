@@ -28,11 +28,14 @@ that has been released):
 5. Views and the aggregator / company lists are not migrations: they are
    rebuilt from the code and the JSON files at every `migrate()`.
 """
+import logging
 import sqlite3
 from collections import namedtuple
 from pathlib import Path
 
 from utils.time_utils import utc_now_iso
+
+logger = logging.getLogger(__name__)
 
 Migration = namedtuple("Migration", "version name apply heavy")
 
@@ -391,3 +394,34 @@ def run_migrations(conn, migrations=None, allow_heavy=False):
             raise
         applied.append(migration.version)
     return applied
+
+
+def enable_wal(conn):
+    """Switch the database to WAL journaling; returns True if it is in WAL mode.
+
+    The mode is stored in the file, so every later connection (scraper, web
+    app, scripts, and the previous release on a rollback) uses it with no
+    change. WAL lets readers and writers run at once instead of blocking each
+    other. It is not a migration: the switch cannot run inside a transaction,
+    and failing to switch must not fail a deploy (it is retried at the next
+    one). `conn` must be in autocommit mode (isolation_level=None).
+    """
+    try:
+        mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+    except sqlite3.OperationalError as e:  # e.g. still locked after BUSY_TIMEOUT
+        logger.warning("Could not switch the database to WAL mode (%s); "
+                       "it keeps its current journal mode", e)
+        return False
+    if mode.lower() != "wal":
+        logger.warning("Database stayed in journal mode %s instead of WAL", mode)
+        return False
+    return True
+
+
+def truncate_wal(conn):
+    """Checkpoint and empty the -wal file (it keeps its size after a big write
+    otherwise). Best effort: a reader holding the log just leaves it as is."""
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    except sqlite3.OperationalError as e:
+        logger.warning("WAL checkpoint skipped (%s)", e)

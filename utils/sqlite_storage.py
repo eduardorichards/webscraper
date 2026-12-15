@@ -60,6 +60,8 @@ class SQLiteStorage:
         aggregator / company lists (these three come from the code and the
         JSON files, so they are redone every time this runs, not versioned),
         and rebuild the job list table (utils/summary_cache.py) from the data.
+        Also switches the database to WAL journaling (db_migrations.enable_wal;
+        a failure to switch is only logged) and empties the -wal file at the end.
 
         Run by the deploy (scripts/migrate.py) and for a version-0 database.
         Returns the versions applied. Heavy migrations need allow_heavy=True
@@ -70,6 +72,7 @@ class SQLiteStorage:
         cursor = conn.cursor()
         try:
             applied = db_migrations.run_migrations(conn, migrations, allow_heavy)
+            db_migrations.enable_wal(conn)  # Before the rebuild below, which writes a lot
             cursor.execute("BEGIN IMMEDIATE")
             try:
                 self._refresh_views(cursor)
@@ -80,6 +83,7 @@ class SQLiteStorage:
             except Exception:
                 cursor.execute("ROLLBACK")
                 raise
+            db_migrations.truncate_wal(conn)
         finally:
             conn.close()
         if applied:

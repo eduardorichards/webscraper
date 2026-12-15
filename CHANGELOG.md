@@ -6,6 +6,14 @@ and mention anything that needs action on deploy.
 
 ## 2026-12-15
 
+- #21 SQLite now runs in WAL mode: `migrate()` (run by every deploy, scraper idle) switches the
+  database with `PRAGMA journal_mode=WAL` and empties the `-wal` file at the end. Readers and
+  writers (search + analysis + web app) no longer block each other, so a slow page can't make a
+  commit fail with `database is locked`. The mode is stored in the file, so the previous release
+  keeps working on it after a rollback. A switch that fails (database still locked after 60 s) is
+  only logged and retried at the next deploy. On deploy: `jobs_master.db-wal` and `-shm` appear
+  next to the database; copy a database only with the backup script (restore steps already remove
+  stale ones).
 - #20 The changelog rule no longer has an "Unreleased" section or a step after the merge: entries
   go under the day they are written, with the PR number predicted from the last one. No action on
   deploy.
