@@ -6,6 +6,8 @@ and mention anything that needs action on deploy.
 
 ## 2026-12-15
 
+- #29 `observability/install.sh`: fixed `tmp: unbound variable` on exit and the targets list of
+  `--status` (read with python3 instead of sed). Re-running the script is safe.
 - #25 New `observability/`: `install.sh` installs VictoriaMetrics (90 days, scrapes `/metrics`,
   node_exporter and itself every 30 s) and node_exporter as systemd services on the server, pinned
   binaries with checksums, listening on the Tailscale IP / localhost only. Nothing changes in the

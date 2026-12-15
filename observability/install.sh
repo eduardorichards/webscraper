@@ -28,9 +28,12 @@ status() {
     local addr; addr="$(listen_addr)"
     systemctl --no-pager --lines=0 status victoria-metrics node-exporter || true
     [ -n "$addr" ] || { echo "Not installed yet"; return 1; }
-    echo "--- targets (health):"
-    curl -fsS "http://${addr}/api/v1/targets" | tr '}' '\n' \
-        | sed -n 's/.*"job":"\([^"]*\)".*"health":"\([^"]*\)".*/\1 \2/p' || true
+    echo "--- targets (up = 1):"
+    curl -fsS "http://${addr}/api/v1/query?query=up" | python3 -c '
+import json, sys
+for r in json.load(sys.stdin)["data"]["result"]:
+    print("  %-18s %s" % (r["metric"].get("job"), r["value"][1]))
+' || echo "  could not read the targets"
 }
 
 download() {  # download URL SHA256 DEST
@@ -45,7 +48,8 @@ install_all() {
     [ -n "$ip" ] || { echo "No Tailscale IPv4 address" >&2; exit 1; }
     local addr="${ip}:8428"
 
-    local tmp; tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+    local tmp; tmp="$(mktemp -d)"
+    trap "rm -rf '$tmp'" EXIT   # expanded now: $tmp is local to this function
 
     download "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v${VM_VERSION}/victoria-metrics-linux-amd64-v${VM_VERSION}.tar.gz" \
         "$VM_SHA256" "$tmp/vm.tar.gz"
