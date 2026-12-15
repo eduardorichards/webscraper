@@ -47,9 +47,13 @@ class LinkedInURLBuilder:
             query_params.append(f"location={encoded_location}")
         
         # Time Posted
-        if search_config.time_posted and search_config.time_posted in TIME_POSTED_MAPPING:
-            time_code = TIME_POSTED_MAPPING[search_config.time_posted]
-            query_params.append(f"f_TPR=r{time_code}")
+        # A TIME_POSTED_MAPPING key, or a number of seconds (the catch-up window,
+        # utils/search_window.py; LinkedIn takes any value of f_TPR=r<seconds>)
+        time_posted = search_config.time_posted
+        if time_posted and time_posted in TIME_POSTED_MAPPING:
+            query_params.append(f"f_TPR=r{TIME_POSTED_MAPPING[time_posted]}")
+        elif isinstance(time_posted, int) and not isinstance(time_posted, bool) and time_posted > 0:
+            query_params.append(f"f_TPR=r{time_posted}")
         
         # Experience Levels (NEW)
         if search_config.experience_levels:

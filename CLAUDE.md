@@ -70,6 +70,7 @@ cron via `run_scraper.sh --source ats` (see "Cron").
 | `SEARCH_MIN_DELAY` / `SEARCH_MAX_DELAY` | `2` / `4` | Random delay (s) between search templates and between result pages |
 | `SEARCH_MAX_PAGES` | `4` | Result pages per search template (1–100): first page + "See more jobs" pages |
 | `ATS_MIN_DELAY` / `ATS_MAX_DELAY` | `1` / `2` | Random delay (s) between companies with `--source ats` |
+| `SEARCH_CATCHUP_MAX_HOURS` | `12` | Largest look-back (h) of a search after skipped / failed runs (0 = off) |
 | `ANALYSIS_MAX_MINUTES` | `45` | Time budget (min, 0 = no limit) of one `--phase analyze` pass |
 | `HEALTH_MAX_HOURS` / `HEALTH_REMIND_HOURS` | `3` / `24` | Outage alert: hours without a finished search before alerting (≥ 0.5) / between reminders (≥ 1) |
 
@@ -136,6 +137,7 @@ Job Scraper/
 │   ├── location_filter.py       # check_location() for ATS postings (AR / LATAM)
 │   ├── seniority.py             # levels_above() for "Hide above my level"
 │   ├── metrics.py               # Prometheus metrics of /metrics (DB-derived scraper metrics, HTTP)
+│   ├── search_window.py         # catchup_window(): look-back of a search after skipped runs
 │   ├── process_locks.py         # live_pid(): PID of a lock / deploy.pending file if it is running
 │   └── time_utils.py            # utc_now_iso() timestamp helper
 ├── data/
@@ -159,6 +161,7 @@ Job Scraper/
     │                            # (Flask test client)
     ├── test_backfill_apply_type.py # Backfill selection, no-overwrite, lock (HTTP mocked)
     ├── test_search_coverage.py  # Page-limit coverage report (temp DB)
+    ├── test_search_window.py    # Catch-up window formula, cap, URL seconds, multiple_search
     ├── test_process_locks.py    # live_pid(); the analysis pass yields to a pending deploy
     ├── test_metrics.py          # /metrics: access rules, DB-derived values, caching, HTTP metrics
     ├── test_observability.py    # observability/ files: script syntax, units, scrape targets
@@ -1125,7 +1128,7 @@ crontab -e
 # ATS boards (Greenhouse / Lever / Ashby), once a day:
 45 6 * * * /home/edu/job-scraper/current/run_scraper.sh --source ats
 # Outage alert (Telegram), every 30 min:
-*/30 * * * * cd /home/edu/job-scraper/current && venv/bin/python -m scripts.check_health >> data/logs/cron.log 2>&1
+*/30 * * * * cd /home/edu/job-scraper/current && venv/bin/python -m scripts.check_health >> data/logs/health.log 2>&1
 # (releases mode; before the switch the path is /home/edu/job-scraper/run_scraper.sh)
 ```
 `run_scraper.sh` loads `.env` (if present), activates the virtualenv, acquires a PID lock, runs
@@ -1165,7 +1168,10 @@ one (random delays, 429 waits), a run was skipped because the previous one (or t
 held the lock, or LinkedIn indexed a posting late. The overlap costs no detail requests
 (`get_jobs_without_analysis()` only returns IDs without a `job_posts` row), but each repeat hit
 adds a `job_searches` row (~2.85 rows per job before the change, 428k rows / 83 MB locally).
-Two consecutive skipped runs can still leave a gap.
+**Catch-up window** (`utils/search_window.py`): `multiple_search()` widens each template's window to
+(time since its last ok run started) + 1 h, at most `SEARCH_CATCHUP_MAX_HOURS` (12, 0 = off), so skipped
+or failed runs no longer leave a gap; `time_posted` accepts seconds as well as the mapping keys
+(`f_TPR=r<seconds>`, verified on 2026-12-15). Backfills (`1w`+) are never shortened.
 
 ### Outage alert (`scripts/check_health.py`)
 Cron every 30 min. Reads `search_runs` read-only: the newest `ok` run whose template isn't

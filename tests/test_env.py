@@ -40,6 +40,7 @@ class TestDefaults(unittest.TestCase):
             "ANALYSIS_MAX_MINUTES": 45,
             "HEALTH_MAX_HOURS": 3,
             "HEALTH_REMIND_HOURS": 24,
+        "SEARCH_CATCHUP_MAX_HOURS": 12,
         })
 
     def test_empty_values_use_defaults(self):
