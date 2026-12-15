@@ -118,6 +118,7 @@ def multiple_search(templates=None, scraper=None, catchup_max_hours=None):
             logger.info(
                 f"Found {scraper.last_jobs_found} jobs ({scraper.last_new_jobs} new) "
                 f"in {scraper.last_pages_fetched} page(s) in search '{search_name}'")
+        scraper.stats.flush(storage)
 
         # Random delay between searches to avoid rate limiting
         if i < len(templates):

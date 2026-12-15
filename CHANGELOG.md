@@ -6,6 +6,14 @@ and mention anything that needs action on deploy.
 
 ## 2026-12-15
 
+- #32 LinkedIn request metrics for tuning the pace. New `request_stats` table (migration 4, empty;
+  hourly rows per `search` / `detail`): requests, HTTP 429 answers, seconds waited before retries
+  and how each fetch ended (`ok`, `closed`, `gave_up` after the 429 retries, `error`), written by the
+  scrapers after each template / job. Exposed as `jobscraper_linkedin_*` in `/metrics`, with four
+  new Grafana panels. Why: the 429 counts were only in the log, and `jobscraper_jobs` counts jobs
+  that ran out of retries (saved without a description) as analyzed. **Action:** none (the deploy
+  applies the migration); counts start at the deploy. Grafana on the Mac reads the dashboard from
+  the checkout, so the panels appear once it has this JSON (`git pull` on `main`).
 - #31 Title filter for the analysis queue. New `skipped_jobs` table (migration 3, empty) and
   `scripts/skip_jobs.py` (skip / `--undo` / `--list`); before each pass the queued jobs are filtered by
   title with no request: `config/title_filter.json` words (`always_skip`: Lead, Manager, Gerente, Sales,

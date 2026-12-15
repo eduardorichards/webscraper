@@ -197,12 +197,16 @@ def backfill(db_file, jobs, scraper=None):
     the run stopped after MAX_CONSECUTIVE_ERRORS failed fetches in a row.
     """
     scraper = scraper or DetailScraper()
+    stats_storage = SQLiteStorage(db_file, ensure_schema=False)
     counts = dict.fromkeys(OUTCOMES, 0)
     consecutive_errors = 0
 
     for i, job in enumerate(jobs, 1):
         job_id = job['linkedin_job_id']
         details = scraper.scrape_job_details(job_url_for(job_id))
+        stats = getattr(scraper, 'stats', None)
+        if stats is not None:
+            stats.flush(stats_storage)
 
         if details is None:
             outcome = 'errors'

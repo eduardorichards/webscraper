@@ -123,7 +123,7 @@ class DetailScraper:
         self.user_agent = random.choice(USER_AGENTS)
         self.session = requests.Session()
         self.session.headers.update(self._get_headers())
-        self.stats = RequestStats('Detail requests')
+        self.stats = RequestStats('Detail requests', kind='detail')
 
     def _get_headers(self):
         """Get request headers (the User-Agent is chosen once per scraper)."""
@@ -161,9 +161,11 @@ class DetailScraper:
                 if retry_count < MAX_RETRIES:
                     print(f"  ⚠️ Rate limited. Waiting {RETRY_DELAY}s before retry {retry_count + 1}/{MAX_RETRIES}...")
                     time.sleep(RETRY_DELAY)
+                    self.stats.waited(RETRY_DELAY)
                     return self.scrape_job_details(job_url, retry_count + 1)
                 else:
                     print(f"  ❌ Max retries reached for {job_url}")
+                    self.stats.fetched('gave_up')
                     return None
 
             response.raise_for_status()
@@ -171,6 +173,7 @@ class DetailScraper:
             # Expired jobs redirect to a search page: nothing to extract
             if is_closed_job_url(response.url):
                 print(f"  ⚠️ Job closed (redirected to {response.url})")
+                self.stats.fetched('closed')
                 self._apply_rate_limiting()
                 return {'closed': True}
 
@@ -187,6 +190,7 @@ class DetailScraper:
                 'apply_url': None,
                 **self._extract_job_criteria(soup)
             }
+            self.stats.fetched('ok')
 
             # Rate limiting with batch pauses
             self._apply_rate_limiting()
@@ -195,6 +199,7 @@ class DetailScraper:
 
         except requests.exceptions.RequestException as e:
             print(f"  ❌ Error scraping {job_url}: {e}")
+            self.stats.fetched('error')
             return None
 
     def _apply_rate_limiting(self):

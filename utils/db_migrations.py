@@ -318,12 +318,33 @@ def add_skipped_jobs(cursor):
     """)
 
 
+def add_request_stats(cursor):
+    """Hourly counts of the requests sent to LinkedIn (SQLiteStorage.add_request_stats,
+    utils/http_diagnostics.py), read by /metrics. Only creates the empty table: there is
+    no history to fill it from. Backward compatible: the previous release ignores it."""
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS request_stats (
+        hour TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        requests INTEGER NOT NULL DEFAULT 0,
+        rate_limited INTEGER NOT NULL DEFAULT 0,
+        retry_wait_seconds REAL NOT NULL DEFAULT 0,
+        ok INTEGER NOT NULL DEFAULT 0,
+        closed INTEGER NOT NULL DEFAULT 0,
+        gave_up INTEGER NOT NULL DEFAULT 0,
+        error INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (hour, kind)
+    )
+    """)
+
+
 MIGRATIONS = [
     Migration(1, "baseline", baseline, heavy=False),
     Migration(2, "job_summary_cache", add_job_summary_cache, heavy=False),
     Migration(3, "skipped_jobs", add_skipped_jobs, heavy=False),
+    Migration(4, "request_stats", add_request_stats, heavy=False),
     # Append new migrations here (see the rules above), e.g.
-    # Migration(4, "add_foo_column", add_foo_column, heavy=False),
+    # Migration(5, "add_foo_column", add_foo_column, heavy=False),
 ]
 
 

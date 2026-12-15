@@ -210,6 +210,32 @@ class TestQueueStats(MetricsTestCase):
                          datetime(2026, 12, 1, 10, tzinfo=timezone.utc).timestamp())
 
 
+class TestLinkedInRequestMetrics(MetricsTestCase):
+    def test_request_stats_summed_over_hours_by_kind_and_result(self):
+        storage = SQLiteStorage(db_file=self.db_path)
+        storage.add_request_stats("detail", {"requests": 10, "rate_limited": 3, "ok": 6,
+                                             "gave_up": 1, "retry_wait_seconds": 180},
+                                  hour="2026-12-15T22:00:00Z")
+        storage.add_request_stats("detail", {"requests": 2, "ok": 2},
+                                  hour="2026-12-15T23:00:00Z")
+        storage.add_request_stats("search", {"requests": 4, "ok": 4},
+                                  hour="2026-12-15T22:00:00Z")
+        samples = self.samples()
+        self.assertEqual(value(samples, "jobscraper_linkedin_requests_total", kind="detail"), 12)
+        self.assertEqual(value(samples, "jobscraper_linkedin_requests_total", kind="search"), 4)
+        self.assertEqual(
+            value(samples, "jobscraper_linkedin_rate_limited_total", kind="detail"), 3)
+        self.assertEqual(
+            value(samples, "jobscraper_linkedin_retry_wait_seconds_total", kind="detail"), 180)
+        for result, expected in (("ok", 8), ("gave_up", 1), ("closed", 0), ("error", 0)):
+            self.assertEqual(value(samples, "jobscraper_linkedin_fetches_total",
+                                   kind="detail", result=result), expected, result)
+
+    def test_no_requests_yet_exposes_no_series(self):
+        names = {name for name, _ in self.samples()}
+        self.assertNotIn("jobscraper_linkedin_requests_total", names)
+
+
 class TestFilesAndLocks(MetricsTestCase):
     def test_database_size_and_wal(self):
         samples = self.samples()

@@ -8,6 +8,7 @@ from config.settings import TARGET_SENIORITY_LEVELS
 from utils import db_migrations, summary_cache
 from utils.aggregators import load_aggregators
 from utils.companies import load_companies
+from utils.http_diagnostics import STAT_FIELDS
 from utils.job_keys import LINKEDIN, LINKEDIN_JOB_BASE_URL, LINKEDIN_KEY_SQL, SOURCES  # noqa: F401
 from utils.seniority import levels_above, title_above_level
 from utils.time_utils import utc_now_iso
@@ -302,6 +303,33 @@ class SQLiteStorage:
               pages_fetched, hit_page_limit, run_id))
         conn.commit()
         conn.close()
+
+    def add_request_stats(self, kind, counts, hour=None):
+        """Add LinkedIn request counts to request_stats (see utils/http_diagnostics.py).
+
+        kind: 'search' | 'detail'; counts: {column: amount} for columns in STAT_FIELDS
+        (others raise ValueError); hour: bucket, default the current UTC hour
+        (`YYYY-MM-DDTHH:00:00Z`)."""
+        unknown = set(counts) - set(STAT_FIELDS)
+        if unknown:
+            raise ValueError(f"unknown request_stats columns: {sorted(unknown)}")
+        if hour is None:
+            hour = utc_now_iso()[:13] + ":00:00Z"
+        columns = [c for c in STAT_FIELDS if counts.get(c)]
+        if not columns:
+            return
+        conn = sqlite3.connect(self.db_file, timeout=BUSY_TIMEOUT)
+        try:
+            with conn:
+                conn.execute("INSERT OR IGNORE INTO request_stats (hour, kind) VALUES (?, ?)",
+                             (hour, kind))
+                conn.execute(
+                    "UPDATE request_stats SET "
+                    + ", ".join(f"{c} = {c} + ?" for c in columns)
+                    + " WHERE hour = ? AND kind = ?",
+                    [counts[c] for c in columns] + [hour, kind])
+        finally:
+            conn.close()
 
     def get_search_runs(self, limit=50):
         """Return the most recent search runs, newest first."""

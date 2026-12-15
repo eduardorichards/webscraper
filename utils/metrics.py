@@ -25,6 +25,7 @@ from prometheus_client import CollectorRegistry, Counter, Histogram, ProcessColl
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 
 from utils import db_migrations
+from utils.http_diagnostics import FETCH_RESULTS, STAT_FIELDS
 from utils.process_locks import live_pid
 from utils.sqlite_storage import SQLiteStorage
 
@@ -60,6 +61,12 @@ LAST_OK_QUERY = """
     SELECT CASE WHEN template_name LIKE 'ats:%' THEN 'ats' ELSE 'linkedin' END, MAX(finished_at)
     FROM search_runs WHERE status = 'ok' AND finished_at IS NOT NULL GROUP BY 1
 """
+
+# LinkedIn requests by kind (search | detail), from the hourly buckets
+REQUESTS_QUERY = (
+    "SELECT kind, " + ", ".join("COALESCE(SUM(%s), 0)" % c for c in STAT_FIELDS)
+    + " FROM request_stats GROUP BY kind"
+)
 
 
 def metrics_request_allowed(remote_addr, headers):
@@ -120,6 +127,7 @@ class ScraperCollector:
                 "jobs": conn.execute("SELECT COUNT(*) FROM job_posts").fetchone()[0],
                 "schema": db_migrations.applied_version(conn),
                 "skipped": conn.execute("SELECT COUNT(*) FROM skipped_jobs").fetchone()[0],
+                "requests": conn.execute(REQUESTS_QUERY).fetchall(),
             }
         finally:
             conn.close()
@@ -144,6 +152,32 @@ class ScraperCollector:
         return value
 
     # --- exposition --------------------------------------------------------
+
+    @staticmethod
+    def _request_metrics(rows):
+        """Counters of the request_stats rows (one per kind, columns in STAT_FIELDS)."""
+        sent = CounterMetricFamily(
+            "jobscraper_linkedin_requests", "Requests sent to LinkedIn, retries included",
+            labels=["kind"])
+        limited = CounterMetricFamily(
+            "jobscraper_linkedin_rate_limited", "LinkedIn answers with HTTP 429",
+            labels=["kind"])
+        waited = CounterMetricFamily(
+            "jobscraper_linkedin_retry_wait_seconds", "Time slept before retrying a 429",
+            labels=["kind"])
+        fetches = CounterMetricFamily(
+            "jobscraper_linkedin_fetches",
+            "LinkedIn pages fetched (retries counted once), by how they ended: ok, closed "
+            "(job expired), gave_up (still 429 after the retries), error",
+            labels=["kind", "result"])
+        for row in rows:
+            kind, values = row[0], dict(zip(STAT_FIELDS, row[1:]))
+            sent.add_metric([kind], values["requests"])
+            limited.add_metric([kind], values["rate_limited"])
+            waited.add_metric([kind], values["retry_wait_seconds"])
+            for result in FETCH_RESULTS:
+                fetches.add_metric([kind, result], values[result])
+        return sent, limited, waited, fetches
 
     def collect(self):
         with self._lock:
@@ -216,6 +250,7 @@ class ScraperCollector:
                 "jobscraper_skipped_jobs",
                 "Jobs taken out of the analysis queue (scripts/skip_jobs.py)",
                 value=data["skipped"])
+            yield from self._request_metrics(data["requests"])
 
         if queue:
             pending, oldest = queue

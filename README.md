@@ -988,6 +988,13 @@ last ok run, jobs in the analysis queue and the age of the oldest, database and 
 the scraper / analysis locks are held and a deploy is pending, plus the web app's request count and
 latency per route. Look at it with `curl http://localhost:5000/metrics` on the server.
 
+The requests sent to LinkedIn are counted per hour in the `request_stats` table (migration 4):
+requests, HTTP 429 answers, time spent waiting before retries, and how each page fetch ended (`ok`,
+`closed`, `gave_up` after the 429 retries, `error`), for searches and job pages separately. They are
+exposed as `jobscraper_linkedin_*` and shown in the Grafana dashboard. Use them to tune the pace
+(`SCRAPE_*_DELAY`, `RETRY_DELAY`): change one value, wait a few hours with a full analysis queue, and
+compare the `ok` fetches per hour and the 429 share.
+
 ### Storing the metrics (VictoriaMetrics + node_exporter)
 
 `observability/` installs, on the always-on server, the part of the stack that must not have gaps:
