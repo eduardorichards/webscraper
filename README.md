@@ -103,7 +103,9 @@ that blocked the next searches. `--phase search` and `--phase analyze` run separ
 its own lock (`scraper.lock` for searches and ATS, `analysis.lock` for the analysis): a slow
 analysis never makes a search skip, and an analysis pass that is still running makes the next
 one skip. A pass stops before its next job after `ANALYSIS_MAX_MINUTES` (default 45) and the
-next pass continues, so a deploy waits at most that long. A bare `run_scraper.sh` (no
+next pass continues. It also stops before its next job when a deploy is pending, so a deploy
+waits for one job (seconds to a few minutes) and not for the whole budget, and fewer hourly
+searches are skipped around a merge. A bare `run_scraper.sh` (no
 arguments) still does both in one run, with no time limit, as before.
 
 The log lines include the arguments (`Starting scraper run (--source ats)` / `Scraper run

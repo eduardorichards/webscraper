@@ -55,5 +55,35 @@ class TestAnalysisBudget(unittest.TestCase):
         self.assertFalse(any("time budget" in m for m in logs))
 
 
+class TestAnalysisYields(unittest.TestCase):
+    """A pass stops before its next job when should_stop() gives a reason."""
+
+    def test_stops_with_the_reason_and_keeps_what_was_saved(self):
+        matcher, storage = _matcher(5)
+        reasons = iter([None, None, "deploy pending (PID 7)", "never reached"])
+        with redirect_stdout(StringIO()), \
+                self.assertLogs("scraper.core.keyword_matcher", "INFO") as logs:
+            results = matcher.analyze_jobs(should_stop=lambda: next(reasons))
+        self.assertEqual(len(results), 2)
+        self.assertEqual(storage.save_job_analysis.call_count, 2)
+        self.assertTrue(any("Analysis stopped (deploy pending (PID 7)): 2 of 5 jobs done" in m
+                            for m in logs.output))
+
+    def test_checked_before_the_first_job(self):
+        matcher, storage = _matcher(3)
+        with redirect_stdout(StringIO()), \
+                self.assertLogs("scraper.core.keyword_matcher", "INFO"):
+            results = matcher.analyze_jobs(should_stop=lambda: "deploy pending (PID 7)")
+        self.assertEqual(results, [])
+        matcher.detail_scraper.scrape_job_details.assert_not_called()
+
+    def test_none_means_keep_going(self):
+        matcher, _ = _matcher(3)
+        with redirect_stdout(StringIO()), \
+                self.assertLogs("scraper.core.keyword_matcher", "INFO"):
+            results = matcher.analyze_jobs(should_stop=lambda: None)
+        self.assertEqual(len(results), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,7 @@ from config.env import (ANALYSIS_MAX_MINUTES, LOG_DIR, LOG_LEVEL, SEARCH_MIN_DEL
 from scraper import JobScraper, SearchConfig
 from scraper.models.keyword_config import KeywordConfig
 from scraper.core.keyword_matcher import KeywordMatcher
+from utils.process_locks import live_pid
 from utils.sqlite_storage import SQLiteStorage
 from utils.time_utils import utc_now_iso
 
@@ -118,7 +119,7 @@ def multiple_search(templates=None, scraper=None):
 
 
 def analyze_keywords(keywords=None, weights=None, top_n=20, since=None,
-                     max_minutes=None):
+                     max_minutes=None, should_stop=None):
     """
     Analyze stored jobs for keyword matches.
 
@@ -131,6 +132,8 @@ def analyze_keywords(keywords=None, weights=None, top_n=20, since=None,
         since: UTC ISO timestamp; the skipped aggregator fetches logged are
             those first seen at or after it (default: all pending ones)
         max_minutes: time budget of the pass (default: no limit), see
+            KeywordMatcher.analyze_jobs()
+        should_stop: callable checked before every job, see
             KeywordMatcher.analyze_jobs()
     """
     from config.keyword_settings import DEFAULT_KEYWORDS, WEIGHTED_KEYWORDS
@@ -157,7 +160,8 @@ def analyze_keywords(keywords=None, weights=None, top_n=20, since=None,
     matcher = KeywordMatcher(storage, keyword_config)
 
     # Run analysis
-    results = matcher.analyze_jobs(since=since, max_minutes=max_minutes)
+    results = matcher.analyze_jobs(since=since, max_minutes=max_minutes,
+                                   should_stop=should_stop)
 
     # Each analyzed job refreshed its own row of the job list table; this
     # rebuild also picks up what changed without one (e.g. new search hits)
@@ -210,6 +214,13 @@ def parse_args(argv=None):
     return args
 
 
+def deploy_pending_reason():
+    """Why an analysis pass should stop now: a deploy is waiting for the locks.
+    deploy.sh writes deploy.pending (`<pid> <time>`) next to the lock files."""
+    pid = live_pid(LOG_DIR / "deploy.pending")
+    return f"deploy pending (PID {pid})" if pid else None
+
+
 def run(args):
     """Do what the command line asked for (see parse_args)."""
     if args.source == "ats":
@@ -224,8 +235,10 @@ def run(args):
 
     if args.phase == "analyze":
         # Detail fetches are slow (429 waits): a time budget keeps a pass short,
-        # the next one continues
-        analyze_keywords(max_minutes=ANALYSIS_MAX_MINUTES or None)
+        # the next one continues. A deploy waits for this pass (and the searches skip
+        # while it is pending), so the pass yields to it instead of using its budget.
+        analyze_keywords(max_minutes=ANALYSIS_MAX_MINUTES or None,
+                         should_stop=deploy_pending_reason)
     elif args.phase == "all":
         # Analyze existing jobs for keywords
         analyze_keywords(since=run_started_at)

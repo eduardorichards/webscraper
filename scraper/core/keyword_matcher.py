@@ -21,7 +21,7 @@ class KeywordMatcher:
         self.detail_scraper = DetailScraper()
         self.analyzer = KeywordAnalyzer(keyword_config)
 
-    def analyze_jobs(self, since=None, max_minutes=None):
+    def analyze_jobs(self, since=None, max_minutes=None, should_stop=None):
         """
         Analyze jobs for keyword matches.
 
@@ -34,6 +34,8 @@ class KeywordMatcher:
                 at or after it (default: all pending ones)
             max_minutes: stop before the next job once this many minutes have
                 passed (default: no limit); the rest is picked up by the next run
+            should_stop: callable checked before every job; a non-empty string
+                (the reason) stops the pass like the time budget does
 
         Returns:
             list[MatchResult]: Results sorted by weighted_score descending
@@ -60,6 +62,12 @@ class KeywordMatcher:
                     "Analysis time budget (%s min) reached: %d of %d jobs done, "
                     "the rest waits for the next pass",
                     max_minutes, i, len(jobs))
+                break
+            reason = should_stop() if should_stop else None
+            if reason:
+                logger.info(
+                    "Analysis stopped (%s): %d of %d jobs done, "
+                    "the rest waits for the next pass", reason, i, len(jobs))
                 break
             linkedin_job_id = job['linkedin_job_id']
             # get_jobs_without_analysis() only returns LinkedIn IDs
