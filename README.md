@@ -767,6 +767,9 @@ scraper, a backfill or a deploy is active) and nothing was applied. `/healthz` r
 
 ### Database backups
 
+The database runs in WAL mode (switched on by `migrate()` at the deploy), so `jobs_master.db-wal`
+and `-shm` sit next to it while it is open; they are part of the database.
+
 Each deploy first runs `python -m scripts.backup_db` (the worker holds `scraper.lock`, so no
 scraper is writing). It uses SQLite's online backup API, so the copy is consistent even while the
 web app has the database open, and it includes data still in the `-wal` file. **Never copy

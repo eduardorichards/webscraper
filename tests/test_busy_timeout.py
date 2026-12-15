@@ -35,6 +35,12 @@ class TestWritersWaitForReaders(unittest.TestCase):
         self.addCleanup(os.remove, self.db_path)
         with redirect_stdout(StringIO()):
             self.storage = SQLiteStorage(db_file=self.db_path)
+        # These tests are about the rollback-journal mode, where a reader blocks a commit:
+        # production before the first WAL deploy, and any database that could not be
+        # switched. In WAL mode readers never block (tests/test_wal.py).
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.close()
         self.migrations = list(db_migrations.MIGRATIONS) + [Migration(V + 1, "lock_test", noop, False)]
 
     def _slow_reader(self, seconds):

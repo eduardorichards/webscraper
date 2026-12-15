@@ -178,6 +178,7 @@ Job Scraper/
     │                            # rollback; releases mode (build, switch, prune, --rollback)
     ├── test_backup_db.py        # Backup content (incl. WAL), rotation, low disk, failures
     ├── test_keyword_analyzer.py # KeywordAnalyzer counts, word boundaries, summary
+    ├── test_wal.py              # migrate() switches to WAL, no reader/writer blocking, ro probes
     └── test_env.py              # config/env.py tests
 ```
 
@@ -409,8 +410,17 @@ Rules for a new migration (append it, never edit or reorder a released one):
   a reader is reading, and from then on no new reader gets in; the old page's queries took seconds,
   so with the default the deploy of the summary table failed with `database is locked` at the
   migration's `COMMIT` (and `nothing was switched`). Any new `sqlite3.connect()` must pass
-  `timeout=BUSY_TIMEOUT` (`tests/test_busy_timeout.py` fails otherwise). WAL, which stops readers
-  and writers from blocking each other at all, is still pending (`TODO.md`).
+  `timeout=BUSY_TIMEOUT` (`tests/test_busy_timeout.py` fails otherwise).
+- **WAL**: `migrate()` runs `PRAGMA journal_mode=WAL` (`db_migrations.enable_wal()`) after the
+  migrations and `wal_checkpoint(TRUNCATE)` (`truncate_wal()`) at the end, so readers and writers
+  (search, analysis, web app) stop blocking each other. The mode lives in the database file: every
+  connection and the previous release use it with no change, so a rollback is safe. It is not a
+  migration (the switch can't run in a transaction) and a failure only logs a warning; the next
+  deploy retries. Needs a local disk (not NFS). `jobs_master.db-wal` / `-shm` sit next to the DB:
+  never copy the database with `cp` (use `scripts/backup_db.py`; its restore steps delete stale
+  ones). `/healthz` and `search_coverage` open it `mode=ro`, which works on WAL.
+  `tests/test_busy_timeout.py` forces the old mode (`DELETE`) to keep testing the lock waits;
+  `tests/test_wal.py` covers WAL.
 
 Running them: `python -m scripts.migrate` (`--status` to look, exit 0 ok / 1 failed / 2 heavy
 blocked). The deploy runs it after the backup and before the switch / restart, so a failed
