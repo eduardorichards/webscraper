@@ -974,6 +974,22 @@ Change a version or checksum in the variables at the top of `install.sh` to upgr
 `/var/lib/victoria-metrics`; the totals can always be rebuilt from SQLite, the gauges (queue size,
 disk) cannot, which is why the storage lives on the server and not on a laptop.
 
+### Grafana on the Mac
+
+`observability/grafana/` runs Grafana in Docker on the Mac. It only reads: the data stays in the
+server's VictoriaMetrics, so with the Mac off nothing is lost. The datasource, the dashboard
+(`dashboards/job-scraper.json`: time since the last ok search, new jobs per hour, runs by status,
+analysis queue, page-limit hits, locks, database size, request latency, server CPU / memory / disk)
+and the provider are provisioned from files; edit the JSON in the repo, not in the UI.
+
+```bash
+cd observability/grafana
+cp .env.example .env     # VM_URL=http://<server tailscale ip>:8428 and a password
+docker compose up -d     # http://localhost:3000 (user admin)
+docker compose down      # stop; the settings stay in the grafana-data volume
+```
+Needs the server part running (`install.sh`) and the Mac connected to Tailscale.
+
 ## Known Limitations
 
 - At most 60 + 10 × (`SEARCH_MAX_PAGES` − 1) jobs per search and run (90 by default)
