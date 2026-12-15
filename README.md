@@ -930,6 +930,16 @@ All commands run on the server in `/home/edu/job-scraper`.
 | Go back to the old in-place deploy | `rm .releases-enabled`, restore the old crontab lines and unit file ("Release directories") |
 | Stop deploys for a while | Settings → Actions → disable the workflow (or merge nothing); the server keeps running the live release |
 
+## Metrics
+
+The web app serves Prometheus metrics at `/metrics` (`utils/metrics.py`). Only this machine and
+the tailnet may read it; anything else, or any request relayed by a proxy or tunnel, gets 404.
+The scraper runs from cron, so its metrics are totals read (read-only, cached) from the database:
+runs by source and status, jobs found and new, page-limit hits, per-template counters, time of the
+last ok run, jobs in the analysis queue and the age of the oldest, database and WAL size, whether
+the scraper / analysis locks are held and a deploy is pending, plus the web app's request count and
+latency per route. Look at it with `curl http://localhost:5000/metrics` on the server.
+
 ## Known Limitations
 
 - At most 60 + 10 × (`SEARCH_MAX_PAGES` − 1) jobs per search and run (90 by default)
@@ -943,6 +953,7 @@ All commands run on the server in `/home/edu/job-scraper`.
 - lxml
 - pandas
 - python-dotenv
+- prometheus-client (`/metrics`)
 - selenium (for future features)
 
 ## License

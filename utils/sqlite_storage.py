@@ -446,6 +446,33 @@ class SQLiteStorage:
         conn.close()
         return [dict(row) for row in rows]
 
+    @staticmethod
+    def queue_stats(db_file):
+        """(jobs waiting for their detail fetch, unix seconds of the oldest one's first
+        search hit or None) for the metrics. The same queue as get_jobs_without_analysis()
+        (aggregators excluded), read-only. Scans job_searches: seconds on the full
+        production history, so callers cache it."""
+        query = (
+            "SELECT COUNT(*), MIN(first_seen) FROM ("
+            " SELECT uj.linkedin_job_id AS id,"
+            "  (SELECT MIN(js.scraped_at) FROM job_searches js"
+            "   WHERE js.linkedin_job_id = uj.linkedin_job_id) AS first_seen"
+            " FROM (" + SQLiteStorage._PENDING_JOBS_SQL.replace(
+                "SELECT uj.linkedin_job_id, uj.title, uj.company",
+                "SELECT uj.linkedin_job_id, uj.company") + " AND NOT "
+            + SQLiteStorage._AGGREGATOR_CLAUSE + ") uj)")
+        uri = Path(db_file).resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT)
+        try:
+            pending, oldest = conn.execute(query).fetchone()
+        finally:
+            conn.close()
+        oldest_seconds = None
+        if oldest:
+            oldest_seconds = datetime.strptime(oldest, "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=timezone.utc).timestamp()
+        return pending, oldest_seconds
+
     def count_skipped_aggregator_jobs(self, since=None):
         """Count unanalyzed aggregator jobs that get_jobs_without_analysis()
         leaves out, i.e. detail fetches skipped.
