@@ -32,10 +32,14 @@ cron via `run_scraper.sh --source ats` (see "Cron").
   if the health check fails (README "CI/CD" has the whole flow and "If something goes wrong").
 - **Changelog (mandatory for every session):** `CHANGELOG.md` is the project's record of what
   changed. Before finishing any session that changes code, config, tests, docs or deploy
-  behavior, add an entry under "Unreleased" (newest first; English; one or two lines saying what
-  changed and why; note anything that needs action on deploy, such as a migration or an env
-  variable). Include the PR number once it exists. Pure questions and read-only work need no
-  entry. When a PR is merged, move its entries under the merge date. Don't rewrite old entries.
+  behavior, add an entry in the same PR under today's date heading (`## YYYY-MM-DD`, create it at
+  the top if missing; newest first; English; one or two lines saying what changed and why; note
+  anything that needs action on deploy, such as a migration or an env variable). There is no
+  "Unreleased" section and nothing to move after the merge: the date is the day it was written.
+  Start the entry with the PR number, predicted as the last used number + 1:
+  `gh pr list --state all --limit 1 --json number -q '.[0].number'` (needs `GH_TOKEN`); if the
+  PR gets another number, fix that line in the same PR. Pure questions and read-only work need no
+  entry. Don't rewrite old entries.
 - The server runs Python 3.8: code must stay 3.8 compatible. No `X | Y` type unions, no
   built-in generics like `list[int]` / `dict[str, int]` in annotations (use `typing.List` etc.),
   no `str.removeprefix` / `removesuffix`, no `zoneinfo`, no `match` statements. CI runs the tests
