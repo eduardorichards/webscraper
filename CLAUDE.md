@@ -1128,7 +1128,7 @@ crontab -e
 # ATS boards (Greenhouse / Lever / Ashby), once a day:
 45 6 * * * /home/edu/job-scraper/current/run_scraper.sh --source ats
 # Outage alert (Telegram), every 30 min:
-*/30 * * * * cd /home/edu/job-scraper/current && venv/bin/python -m scripts.check_health >> data/logs/cron.log 2>&1
+*/30 * * * * cd /home/edu/job-scraper/current && venv/bin/python -m scripts.check_health >> data/logs/health.log 2>&1
 # (releases mode; before the switch the path is /home/edu/job-scraper/run_scraper.sh)
 ```
 `run_scraper.sh` loads `.env` (if present), activates the virtualenv, acquires a PID lock, runs

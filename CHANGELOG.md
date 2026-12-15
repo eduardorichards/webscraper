@@ -11,6 +11,8 @@ and mention anything that needs action on deploy.
   (a deploy, a 429 block) don't leave a gap in the postings. Unchanged at the normal hourly
   cadence. `time_posted` accepts seconds (`f_TPR=r<seconds>`, checked on LinkedIn). Expect extra
   detail requests right after an outage.
+- #27 Docs: the `check_health` cron line in README and CLAUDE.md now matches the server
+  (`cd .../current`, output to `data/logs/health.log`). No code change.
 - #25 New `observability/`: `install.sh` installs VictoriaMetrics (90 days, scrapes `/metrics`,
   node_exporter and itself every 30 s) and node_exporter as systemd services on the server, pinned
   binaries with checksums, listening on the Tailscale IP / localhost only. Nothing changes in the
