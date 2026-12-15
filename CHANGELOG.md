@@ -1,10 +1,16 @@
 # Changelog
 
-Newest first, grouped by date. Every session that changes the project adds an entry under
-"Unreleased" before finishing (see "Changelog" in `CLAUDE.md`). Entries start with the PR number
-when there is one, say what changed and why, and mention anything that needs action on deploy.
+Newest first, grouped by date. Every PR adds its entry under the date it was written, in the same
+PR (see "Changelog" in `CLAUDE.md`). Entries start with the PR number, say what changed and why,
+and mention anything that needs action on deploy.
 
-## Unreleased
+## 2026-12-15
+
+- #20 The changelog rule no longer has an "Unreleased" section or a step after the merge: entries
+  go under the day they are written, with the PR number predicted from the last one. No action on
+  deploy.
+
+## 2026-12-14
 
 - #19 Cleanup: removed the no-op `skip_analyzed` parameter of `KeywordMatcher.analyze_jobs()` /
   `analyze_keywords()` (the queue is always the jobs without a `job_posts` row); set
@@ -15,9 +21,6 @@ when there is one, say what changed and why, and mention anything that needs act
   as is: `KeywordAnalyzer` never matches a keyword that starts or ends with a symbol (`C++`,
   `.NET`, `C#`) because of `\b`; no configured keyword is affected and a fix needs a
   `SCORER_VERSION` bump. No action on deploy.
-
-## 2026-12-14
-
 - #18 The analysis queue is newest first (numeric `linkedin_job_id` descending; it was ascending, so
   oldest first). With the time budget per pass, a backlog no longer keeps the freshest postings
   waiting. No action on deploy.
