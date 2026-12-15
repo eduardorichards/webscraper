@@ -6,6 +6,11 @@ and mention anything that needs action on deploy.
 
 ## 2026-12-15
 
+- #25 New `observability/`: `install.sh` installs VictoriaMetrics (90 days, scrapes `/metrics`,
+  node_exporter and itself every 30 s) and node_exporter as systemd services on the server, pinned
+  binaries with checksums, listening on the Tailscale IP / localhost only. Nothing changes in the
+  app or the deploy. **Action:** run `sudo ./observability/install.sh` on the server once (README
+  "Storing the metrics").
 - #24 The `--phase analyze` pass stops before its next job when a deploy is pending
   (`deploy.pending` names a live worker). Before, the deploy waited for the pass to use up its 45
   min budget, and the hourly searches skip while a deploy is pending: two merges on 2026-12-15 cost

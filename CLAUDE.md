@@ -125,6 +125,7 @@ Job Scraper/
 │   ├── check_health.py          # Outage alert: Telegram when no search finished ok for N hours
 │   ├── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
 │   └── migrate.py               # Apply pending schema migrations (run by deploy.sh)
+├── observability/               # install.sh + systemd units + scrape.yml: VictoriaMetrics, node_exporter
 ├── utils/
 │   ├── sqlite_storage.py        # SQLiteStorage class (queries, views, list syncs)
 │   ├── db_migrations.py         # Versioned schema migrations (baseline, cache table + rules)
@@ -160,6 +161,7 @@ Job Scraper/
     ├── test_search_coverage.py  # Page-limit coverage report (temp DB)
     ├── test_process_locks.py    # live_pid(); the analysis pass yields to a pending deploy
     ├── test_metrics.py          # /metrics: access rules, DB-derived values, caching, HTTP metrics
+    ├── test_observability.py    # observability/ files: script syntax, units, scrape targets
     ├── test_check_health.py     # Outage alert: thresholds, state, reminders, Telegram mocked
     ├── test_backfill_search.py  # Deep search backfill: options, lock, waits for scraper / deploy
     ├── test_pagination.py       # "See more jobs" pagination, 429, search_runs pages (HTTP mocked)
@@ -806,7 +808,8 @@ Exception: `applications.applied_on` is a plain `YYYY-MM-DD` local date.
   `jobscraper_lock_held{lock}`, `jobscraper_deploy_pending`). A failed read keeps the last good
   values and sets `jobscraper_collect_errors` to 1. Also `jobscraper_http_requests_total` /
   `..._duration_seconds` by route and the process metrics. A new metric goes in
-  `ScraperCollector.collect()` with a test in `tests/test_metrics.py`.
+  `ScraperCollector.collect()` with a test in `tests/test_metrics.py`. Stored by VictoriaMetrics on
+  the server (`observability/`, README "Storing the metrics"), scraped every 30 s from localhost.
 - "View" links and the Source column use `job_link()` / `source_label()` (template globals).
 - Styling: Pico CSS, no `data-theme` (follows the OS light/dark setting). Use Pico variables
   (`--pico-*`) for every color, never hex/rgb (`test_no_light_theme_or_hardcoded_colors`).

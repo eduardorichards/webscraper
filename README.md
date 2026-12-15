@@ -942,6 +942,26 @@ last ok run, jobs in the analysis queue and the age of the oldest, database and 
 the scraper / analysis locks are held and a deploy is pending, plus the web app's request count and
 latency per route. Look at it with `curl http://localhost:5000/metrics` on the server.
 
+### Storing the metrics (VictoriaMetrics + node_exporter)
+
+`observability/` installs, on the always-on server, the part of the stack that must not have gaps:
+VictoriaMetrics (time series database, 90 days of retention, scrapes every 30 s) and node_exporter
+(CPU, memory, disk, network of the machine). Both are systemd services running the official
+binaries, pinned and checked against their SHA-256 (no Docker). VictoriaMetrics listens on the
+Tailscale IP, port 8428, so Grafana on another machine of the tailnet can query it; node_exporter
+listens on 127.0.0.1 only. It scrapes `127.0.0.1:5000/metrics`, node_exporter and itself
+(`observability/scrape.yml`).
+
+```bash
+cd /home/edu/job-scraper/current        # needs sudo (the password is asked)
+sudo ./observability/install.sh         # install or upgrade; safe to run again
+sudo ./observability/install.sh --status
+curl -s "http://$(tailscale ip -4):8428/api/v1/query?query=jobscraper_jobs"
+```
+Change a version or checksum in the variables at the top of `install.sh` to upgrade. The data is in
+`/var/lib/victoria-metrics`; the totals can always be rebuilt from SQLite, the gauges (queue size,
+disk) cannot, which is why the storage lives on the server and not on a laptop.
+
 ## Known Limitations
 
 - At most 60 + 10 × (`SEARCH_MAX_PAGES` − 1) jobs per search and run (90 by default)
