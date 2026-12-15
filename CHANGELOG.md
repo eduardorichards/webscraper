@@ -15,6 +15,9 @@ and mention anything that needs action on deploy.
   detail requests right after an outage.
 - #27 Docs: the `check_health` cron line in README and CLAUDE.md now matches the server
   (`cd .../current`, output to `data/logs/health.log`). No code change.
+- #26 New `observability/grafana/`: docker-compose Grafana for the Mac with the VictoriaMetrics
+  datasource and a "Job scraper" dashboard provisioned from files (bound to localhost). No server
+  or app change; needs #25 installed on the server.
 - #25 New `observability/`: `install.sh` installs VictoriaMetrics (90 days, scrapes `/metrics`,
   node_exporter and itself every 30 s) and node_exporter as systemd services on the server, pinned
   binaries with checksums, listening on the Tailscale IP / localhost only. Nothing changes in the

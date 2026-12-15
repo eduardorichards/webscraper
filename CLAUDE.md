@@ -127,6 +127,7 @@ Job Scraper/
 │   ├── backup_db.py             # DB backup via SQLite backup API + rotation (run by deploy.sh)
 │   └── migrate.py               # Apply pending schema migrations (run by deploy.sh)
 ├── observability/               # install.sh + systemd units + scrape.yml: VictoriaMetrics, node_exporter
+│   └── grafana/                 # docker-compose Grafana for the Mac, provisioned datasource + dashboard
 ├── utils/
 │   ├── sqlite_storage.py        # SQLiteStorage class (queries, views, list syncs)
 │   ├── db_migrations.py         # Versioned schema migrations (baseline, cache table + rules)
@@ -165,6 +166,7 @@ Job Scraper/
     ├── test_process_locks.py    # live_pid(); the analysis pass yields to a pending deploy
     ├── test_metrics.py          # /metrics: access rules, DB-derived values, caching, HTTP metrics
     ├── test_observability.py    # observability/ files: script syntax, units, scrape targets
+    ├── test_grafana_dashboard.py # Dashboard JSON valid, metrics exist in utils/metrics.py
     ├── test_check_health.py     # Outage alert: thresholds, state, reminders, Telegram mocked
     ├── test_backfill_search.py  # Deep search backfill: options, lock, waits for scraper / deploy
     ├── test_pagination.py       # "See more jobs" pagination, 429, search_runs pages (HTTP mocked)

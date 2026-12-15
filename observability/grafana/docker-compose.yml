@@ -1,0 +1,22 @@
+# Grafana for the Mac. Reads the server's VictoriaMetrics over Tailscale; stores nothing
+# but its own settings. Start: cp .env.example .env, edit, `docker compose up -d`,
+# then open http://localhost:3000.
+services:
+  grafana:
+    image: grafana/grafana-oss:11.3.1
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"   # this Mac only
+    environment:
+      VM_URL: ${VM_URL:?set VM_URL in .env (http://<server tailscale ip>:8428)}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboards:/var/lib/grafana/dashboards:ro
+
+volumes:
+  grafana-data:

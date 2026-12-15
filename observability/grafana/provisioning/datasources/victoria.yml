@@ -1,0 +1,10 @@
+apiVersion: 1
+datasources:
+  - name: VictoriaMetrics
+    uid: victoria
+    type: prometheus          # VictoriaMetrics speaks the Prometheus query API
+    access: proxy
+    url: ${VM_URL}
+    isDefault: true
+    jsonData:
+      timeInterval: 30s       # the scrape interval
