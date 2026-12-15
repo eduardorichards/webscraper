@@ -175,6 +175,7 @@ Job Scraper/
     ├── test_grafana_dashboard.py # Dashboard JSON valid, metrics exist in utils/metrics.py
     ├── test_title_filter.py     # Title filter: always_skip / never_skip words, model score, queue order, training
     ├── test_skipped_jobs.py     # skipped_jobs: queue skips them, skip/undo, scripts/skip_jobs.py
+    ├── test_request_stats.py    # request_stats: 429 / fetch-result counts per hour (HTTP mocked)
     ├── test_check_health.py     # Outage alert: thresholds, state, reminders, Telegram mocked
     ├── test_backfill_search.py  # Deep search backfill: options, lock, waits for scraper / deploy
     ├── test_pagination.py       # "See more jobs" pagination, 429, search_runs pages (HTTP mocked)
@@ -664,6 +665,31 @@ CREATE TABLE skipped_jobs (
 )
 ```
 
+### request_stats table
+What the requests to LinkedIn cost, per UTC hour, for tuning the pace (`SCRAPE_*_DELAY`,
+`RETRY_DELAY`) from Grafana. Added by migration 4 (empty: there is no history to fill it from). The
+scrapers' `RequestStats` (`utils/http_diagnostics.py`, `kind='search'` in `JobScraper`, `'detail'` in
+`DetailScraper`) count in memory; `flush(storage)` adds the counts to the current hour's row
+(`SQLiteStorage.add_request_stats()`) after each search template (`multiple_search()`), each analyzed
+job (`KeywordMatcher`) and each backfilled job (`backfill_apply_type.py`). A failed write only logs a
+warning and keeps the counts for the next flush. Metrics: `jobscraper_linkedin_requests_total`,
+`..._rate_limited_total`, `..._retry_wait_seconds_total` by `kind`, and
+`jobscraper_linkedin_fetches_total{kind, result}`. A fetch is one page including its 429 retries:
+`ok`, `closed` (expired job), `gave_up` (still 429 after `MAX_RETRIES`: the job is saved without a
+description, so `jobscraper_jobs` alone overstates the useful analysis rate) or `error`.
+```sql
+CREATE TABLE request_stats (
+    hour TEXT NOT NULL,                -- UTC bucket, `YYYY-MM-DDTHH:00:00Z`
+    kind TEXT NOT NULL,                -- 'search' | 'detail'
+    requests INTEGER NOT NULL DEFAULT 0,          -- HTTP requests, retries included
+    rate_limited INTEGER NOT NULL DEFAULT 0,      -- answers with HTTP 429
+    retry_wait_seconds REAL NOT NULL DEFAULT 0,   -- time slept before 429 retries
+    ok INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0,
+    gave_up INTEGER NOT NULL DEFAULT 0, error INTEGER NOT NULL DEFAULT 0,  -- fetch results
+    PRIMARY KEY (hour, kind)
+)
+```
+
 ### companies table
 Synced from `config/companies.json` by `migrate()` (inserts/updates config fields, deletes
 unlisted companies); the sync never touches `last_checked_at` / `last_job_count`.
@@ -850,7 +876,8 @@ Exception: `applications.applied_on` is a plain `YYYY-MM-DD` local date.
   by `source` = linkedin | ats and `status`, `jobscraper_template_*`, `jobscraper_jobs`,
   `jobscraper_last_ok_run_timestamp_seconds`, `jobscraper_analysis_queue_jobs` and
   `..._oldest_timestamp_seconds`, `jobscraper_db_size_bytes{file=db|wal}`,
-  `jobscraper_lock_held{lock}`, `jobscraper_deploy_pending`). A failed read keeps the last good
+  `jobscraper_lock_held{lock}`, `jobscraper_deploy_pending`, `jobscraper_linkedin_*` from
+  `request_stats`, see there). A failed read keeps the last good
   values and sets `jobscraper_collect_errors` to 1. Also `jobscraper_http_requests_total` /
   `..._duration_seconds` by route and the process metrics. A new metric goes in
   `ScraperCollector.collect()` with a test in `tests/test_metrics.py`. Stored by VictoriaMetrics on
@@ -1032,7 +1059,8 @@ Paths below are under `LOG_DIR` (default `data/logs`); level set by `LOG_LEVEL`.
 - 429 diagnostics (`utils/http_diagnostics.py`): `scraper.log` ends the search and the analysis
   with `Search requests: N requests, M rate limited (429, X%), Retry-After values: ...` and
   `Detail requests: ...`; each 429 logs its `Retry-After`. Compare the share before changing the
-  pace (`SCRAPE_*_DELAY`) or the retry wait.
+  pace (`SCRAPE_*_DELAY`) or the retry wait. The same counts, per hour, are in `request_stats`
+  and in Grafana ("429 share", "Detail fetches per hour by result", "Minutes waiting on 429").
 - `data/logs/scraper.lock`, `analysis.lock` — PID lock files to prevent overlapping cron runs
   (searches / ATS, and the analysis phase)
 - `data/logs/deploy.*` — deploy queue state and log (see "Server Deployment")

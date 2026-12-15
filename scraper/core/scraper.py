@@ -32,7 +32,7 @@ class JobScraper:
         self.headers = DEFAULT_HEADERS
         self.session = requests.Session()
         self.session.headers.update(self.headers)
-        self.stats = RequestStats('Search requests')
+        self.stats = RequestStats('Search requests', kind='search')
         self.sqlite_storage = sqlite_storage or SQLiteStorage()
         self.max_pages = max_pages or SEARCH_MAX_PAGES
         self._reset_run_stats()
@@ -125,6 +125,7 @@ class JobScraper:
 
     def _get_page_content(self, url, raise_errors=False):
         """Get and parse page content, retrying after HTTP 429."""
+        result = 'error'
         try:
             for attempt in range(MAX_RETRIES + 1):
                 response = self.session.get(url, timeout=REQUEST_TIMEOUT)
@@ -135,13 +136,18 @@ class JobScraper:
                     "Rate limited (429). Waiting %ss before retry %d/%d",
                     RETRY_DELAY, attempt + 1, MAX_RETRIES)
                 time.sleep(RETRY_DELAY)
+                self.stats.waited(RETRY_DELAY)
+            if response.status_code == 429:
+                result = 'gave_up'
             response.raise_for_status()
 
             soup = BeautifulSoup(response.content, 'html.parser')
+            self.stats.fetched('ok')
             print(f"✅ Successfully connected to {url}")
             return soup
 
         except Exception as e:
+            self.stats.fetched(result)
             print(f"❌ Error connecting to {url}: {e}")
             if raise_errors:
                 raise

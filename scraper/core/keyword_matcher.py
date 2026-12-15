@@ -110,6 +110,7 @@ class KeywordMatcher:
 
             # Save to database immediately (for resume capability)
             self.storage.save_job_analysis(result)
+            self.detail_scraper.stats.flush(self.storage)
             results.append(result)
 
         # Sort by score descending
